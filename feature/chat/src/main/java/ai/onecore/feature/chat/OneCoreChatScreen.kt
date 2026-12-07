@@ -19,7 +19,6 @@ import ai.onecore.core.vault.TokenRequestPayload
 import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
-import ai.onecore.feature.terminal.OneCoreTerminalSheet
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -58,7 +57,6 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -115,7 +113,6 @@ fun OneCoreChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
-    var showTerminalSheet by remember { mutableStateOf(false) }
     var showGitHubSignIn by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
 
@@ -244,16 +241,6 @@ fun OneCoreChatScreen(
                         },
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
                     )
-                    NavigationDrawerItem(
-                        label = { Text("Terminal") },
-                        icon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
-                        selected = false,
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            showTerminalSheet = true
-                        },
-                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
-                    )
 
                     Spacer(modifier = Modifier.weight(1f))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -357,10 +344,6 @@ fun OneCoreChatScreen(
 
     if (showObscuraSheet) {
         ObscuraBrowserSheet(onDismiss = { showObscuraSheet = false })
-    }
-
-    if (showTerminalSheet) {
-        OneCoreTerminalSheet(bridge = bridge, onDismiss = { showTerminalSheet = false })
     }
 
     if (showGitHubSignIn) {

@@ -61,6 +61,15 @@ class OpenCodeAdapter : AgentAdapter {
         val step1 = AgentStep(title = "Reading Capability Manifest", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
         emit(OrchestratorEvent.StepUpdate(step1))
 
+        // Try local OpenCode engine first (supports free built-in models with zero API key)
+        val localReply = tryLocalOpenCode(prompt)
+        if (localReply != null) {
+            val stepLocal = AgentStep(title = "OpenCode Local Engine", detail = "Executed via on-device opencode serve", state = TaskStepState.COMPLETED)
+            emit(OrchestratorEvent.StepUpdate(stepLocal))
+            emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = localReply, steps = listOf(step1, stepLocal))))
+            return@flow
+        }
+
         val apiKey = tokenProvider("opencode")
         if (apiKey.isNullOrBlank()) {
             emit(OrchestratorEvent.NeedsToken("opencode", "Paste an OpenRouter / OpenAI API key to activate OpenCode"))
@@ -125,6 +134,48 @@ class OpenCodeAdapter : AgentAdapter {
             },
         )
     }.flowOn(Dispatchers.IO)
+
+    private fun tryLocalOpenCode(prompt: String): String? = runCatching {
+        val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 800
+            readTimeout = 1000
+        }
+        if (statusConn.responseCode !in 200..299) return@runCatching null
+        val statusJson = JSONObject(statusConn.inputStream.bufferedReader().use { it.readText() })
+        if (!statusJson.optBoolean("installed", false)) return@runCatching null
+
+        // Create or reuse a local OpenCode session via the bridge
+        val createConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 3000
+            readTimeout = 8000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+        }
+        createConn.outputStream.use { it.write("{}".toByteArray()) }
+        if (createConn.responseCode !in 200..299) return@runCatching null
+        val sessionId = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() }).optString("id")
+        if (sessionId.isBlank()) return@runCatching null
+
+        val msgConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 60000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+        }
+        val body = JSONObject().put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
+        msgConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (msgConn.responseCode !in 200..299) return@runCatching null
+        val resp = JSONObject(msgConn.inputStream.bufferedReader().use { it.readText() })
+        val parts = resp.optJSONArray("parts") ?: return@runCatching resp.toString()
+        buildString {
+            for (i in 0 until parts.length()) {
+                val p = parts.getJSONObject(i)
+                if (p.optString("type") == "text") append(p.optString("text"))
+            }
+        }.ifBlank { null }
+    }.getOrNull()
 }
 
 class AntigravityAdapter : AgentAdapter {
