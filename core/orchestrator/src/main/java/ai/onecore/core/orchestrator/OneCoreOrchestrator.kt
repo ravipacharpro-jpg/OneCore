@@ -204,17 +204,19 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             val arr = listJson.optJSONArray("data") ?: return@repeat
             for (i in 0 until arr.length()) {
                 val msg = arr.optJSONObject(i) ?: continue
-                if (msg.optString("role") != "assistant") continue
-                val timeObj = msg.optJSONObject("time")
-                val completed = timeObj != null && !timeObj.isNull("completed")
-                val parts = msg.optJSONArray("parts") ?: continue
+                val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
+                if (roleOrType != "assistant") continue
+                val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts")
                 val text = buildString {
-                    for (j in 0 until parts.length()) {
-                        val p = parts.optJSONObject(j) ?: continue
-                        if (p.optString("type") == "text") append(p.optString("text"))
+                    if (parts != null) {
+                        for (j in 0 until parts.length()) {
+                            val p = parts.optJSONObject(j) ?: continue
+                            val t = p.optString("text").ifBlank { p.optString("content") }
+                            if (t.isNotBlank()) append(t)
+                        }
                     }
                 }
-                if (completed && text.isNotBlank()) return@runCatching text
+                if (text.isNotBlank()) return@runCatching text
             }
         }
         null

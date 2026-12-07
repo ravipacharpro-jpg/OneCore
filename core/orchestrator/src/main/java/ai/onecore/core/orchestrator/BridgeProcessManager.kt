@@ -81,35 +81,49 @@ class BridgeProcessManager(private val context: Context) {
     private fun unpackGlibcIfNeeded() {
         val loader = File(prefixDir, "glibc/lib/ld-linux-aarch64.so.1")
         val marker = File(prefixDir, ".glibc_unpacked_v2")
-        if (marker.exists() && loader.exists()) {
-            loader.setExecutable(true, false)
-            return
-        }
-        runCatching {
-            context.assets.open("glibc-min-arm64.tar.xz").use { raw ->
-                XZInputStream(BufferedInputStream(raw)).use { xz ->
-                    TarArchiveInputStream(xz).use { tar ->
-                        var entry = tar.nextEntry
-                        while (entry != null) {
-                            val out = File(prefixDir, entry.name)
-                            if (out.canonicalPath.startsWith(prefixDir.canonicalPath)) {
-                                if (entry.isDirectory) {
-                                    out.mkdirs()
-                                } else {
-                                    out.parentFile?.mkdirs()
-                                    out.outputStream().use { tar.copyTo(it) }
-                                    if ((entry.mode and 0b001_000_000) != 0 || out.name.contains("ld-linux")) {
-                                        out.setExecutable(true, false)
+        if (!marker.exists() || !loader.exists()) {
+            runCatching {
+                context.assets.open("glibc-min-arm64.tar.xz").use { raw ->
+                    XZInputStream(BufferedInputStream(raw)).use { xz ->
+                        TarArchiveInputStream(xz).use { tar ->
+                            var entry = tar.nextEntry
+                            while (entry != null) {
+                                val out = File(prefixDir, entry.name)
+                                if (out.canonicalPath.startsWith(prefixDir.canonicalPath)) {
+                                    if (entry.isDirectory) {
+                                        out.mkdirs()
+                                    } else {
+                                        out.parentFile?.mkdirs()
+                                        out.outputStream().use { tar.copyTo(it) }
+                                        if ((entry.mode and 0b001_000_000) != 0 || out.name.contains("ld-linux")) {
+                                            out.setExecutable(true, false)
+                                        }
                                     }
                                 }
+                                entry = tar.nextEntry
                             }
-                            entry = tar.nextEntry
                         }
                     }
                 }
+                marker.writeText("ok")
             }
-            loader.setExecutable(true, false)
-            marker.writeText("ok")
+        }
+        loader.setExecutable(true, false)
+        ensureDnsFiles()
+    }
+
+    private fun ensureDnsFiles() {
+        val resolvContent = "nameserver 8.8.8.8\nnameserver 8.8.4.4\nnameserver 1.1.1.1\n"
+        val hostsContent = "127.0.0.1 localhost\n::1 localhost\n"
+        val nsswitchContent = "hosts: files dns\nnetworks: files\nprotocols: files\nservices: files\n"
+        listOf(File(prefixDir, "etc"), File(prefixDir, "glibc/etc")).forEach { dir ->
+            dir.mkdirs()
+            val resolv = File(dir, "resolv.conf")
+            if (!resolv.exists()) resolv.writeText(resolvContent)
+            val hosts = File(dir, "hosts")
+            if (!hosts.exists()) hosts.writeText(hostsContent)
+            val nss = File(dir, "nsswitch.conf")
+            if (!nss.exists()) nss.writeText(nsswitchContent)
         }
     }
 
