@@ -16,9 +16,22 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val devKeystore = file("debug.jks")
+            if (devKeystore.exists()) {
+                storeFile = devKeystore
+                storePassword = "onecore123"
+                keyAlias = "onecore"
+                keyPassword = "onecore123"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".dev"
+            signingConfig = signingConfigs.getByName("debug")
         }
         release {
             isMinifyEnabled = false
