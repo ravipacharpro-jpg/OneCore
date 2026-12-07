@@ -14,6 +14,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     signingConfigs {
@@ -52,7 +53,25 @@ dependencies {
     implementation(project(":core:orchestrator"))
     implementation(project(":feature:chat"))
     implementation(project(":feature:browser"))
+    implementation(project(":feature:terminal"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
+}
+
+val buildOneCoreBridge by tasks.registering(Exec::class) {
+    val bridgeDir = rootProject.file("bridge")
+    val outSo = file("src/main/jniLibs/arm64-v8a/libonecore_bridge.so")
+    inputs.dir(bridgeDir)
+    outputs.file(outSo)
+    doFirst { outSo.parentFile.mkdirs() }
+    workingDir = bridgeDir
+    environment("GOOS", "android")
+    environment("GOARCH", "arm64")
+    environment("CGO_ENABLED", "0")
+    commandLine("go", "build", "-ldflags=-s -w", "-o", outSo.absolutePath, "main.go")
+}
+
+tasks.named("preBuild") {
+    dependsOn(buildOneCoreBridge)
 }

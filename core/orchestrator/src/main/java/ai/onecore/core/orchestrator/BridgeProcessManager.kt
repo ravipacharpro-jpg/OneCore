@@ -1,0 +1,121 @@
+package ai.onecore.core.orchestrator
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+
+class BridgeProcessManager(private val context: Context) {
+    companion object {
+        const val BRIDGE_PORT = 1250
+        const val HUB_PORT = 1251
+        const val BASE_URL = "http://127.0.0.1:$BRIDGE_PORT"
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val homeDir = File(context.filesDir, "onecore-home").apply { mkdirs() }
+    val prefixDir = File(context.filesDir, "onecore-usr").apply { mkdirs() }
+    val glibcDir = File(context.filesDir, "onecore-glibc").apply { mkdirs() }
+    val workspaceDir = File(homeDir, "workspace").apply { mkdirs() }
+
+    private var process: Process? = null
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    fun ensureStarted() {
+        if (process?.isAlive == true && _running.value) return
+        scope.launch {
+            unpackGlibcIfNeeded()
+            startBridgeProcess()
+            repeat(20) {
+                if (pingBridge()) {
+                    _running.value = true
+                    return@launch
+                }
+                delay(250)
+            }
+        }
+    }
+
+    fun csrfToken(): String {
+        val f = File(homeDir, ".antigem_bridge/csrf_token.txt")
+        return if (f.exists()) f.readText().trim() else ""
+    }
+
+    private fun unpackGlibcIfNeeded() {
+        val marker = File(glibcDir, ".unpacked_v1")
+        if (marker.exists()) return
+        runCatching {
+            context.assets.open("glibc-min-arm64.tar.xz").use { raw ->
+                XZInputStream(BufferedInputStream(raw)).use { xz ->
+                    TarArchiveInputStream(xz).use { tar ->
+                        var entry = tar.nextEntry
+                        while (entry != null) {
+                            val out = File(glibcDir, entry.name)
+                            if (out.canonicalPath.startsWith(glibcDir.canonicalPath)) {
+                                if (entry.isDirectory) {
+                                    out.mkdirs()
+                                } else {
+                                    out.parentFile?.mkdirs()
+                                    out.outputStream().use { tar.copyTo(it) }
+                                    if ((entry.mode and 0b001_000_000) != 0) {
+                                        out.setExecutable(true, false)
+                                    }
+                                }
+                            }
+                            entry = tar.nextEntry
+                        }
+                    }
+                }
+            }
+            marker.writeText("ok")
+        }
+    }
+
+    private fun startBridgeProcess() {
+        if (process?.isAlive == true) return
+        val bin = File(context.applicationInfo.nativeLibraryDir, "libonecore_bridge.so")
+        if (!bin.exists()) return
+
+        val pb = ProcessBuilder(
+            bin.absolutePath,
+            "--port", BRIDGE_PORT.toString(),
+            "--hub-port", HUB_PORT.toString(),
+            "--no-claude",
+            "--no-codex",
+            "--no-dsh",
+            "--no-hub",
+            "--no-proxy-headers",
+            "--dir", workspaceDir.absolutePath,
+        )
+        pb.directory(workspaceDir)
+        pb.redirectErrorStream(true)
+        pb.environment().apply {
+            put("HOME", homeDir.absolutePath)
+            put("PREFIX", prefixDir.absolutePath)
+            put("TMPDIR", context.cacheDir.absolutePath)
+            put("GLIBC_DIR", glibcDir.absolutePath)
+            put("PATH", "${homeDir.absolutePath}/.opencode/bin:${prefixDir.absolutePath}/bin:/system/bin:/system/xbin")
+        }
+        process = runCatching { pb.start() }.getOrNull()
+    }
+
+    private fun pingBridge(): Boolean = runCatching {
+        val conn = (URL("$BASE_URL/api/health").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 800
+            readTimeout = 800
+        }
+        conn.responseCode in 200..499
+    }.getOrDefault(false)
+}

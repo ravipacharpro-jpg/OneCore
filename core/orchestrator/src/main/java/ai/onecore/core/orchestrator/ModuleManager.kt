@@ -74,6 +74,14 @@ class ModuleManager(private val context: Context) {
         scope.launch {
             setState(mod, ModuleInstallState.Downloading(0.05f))
 
+            if (mod == ManagedModuleId.OPENCODE && tryBridgeInstall("/api/opencode/install")) {
+                setState(mod, ModuleInstallState.Installing)
+                delay(500)
+                prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
+                setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
+                return@launch
+            }
+
             val latestTag = mod.githubRepo?.let { fetchLatestReleaseTag(it) }
             val targetVersion = latestTag?.first ?: "1.0.0"
             val assetUrl = latestTag?.second
@@ -180,4 +188,39 @@ class ModuleManager(private val context: Context) {
         tmp.renameTo(dest)
         true
     }.getOrDefault(false)
+
+    private suspend fun tryBridgeInstall(endpointPath: String): Boolean {
+        val started = runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}$endpointPath").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 1500
+                readTimeout = 4000
+                doOutput = true
+            }
+            conn.outputStream.use { it.write("{}".toByteArray()) }
+            conn.responseCode in 200..299
+        }.getOrDefault(false)
+        if (!started) return false
+
+        var prog = 0.1f
+        repeat(120) {
+            delay(1000)
+            val snap = runCatching {
+                val c = (URL("${BridgeProcessManager.BASE_URL}$endpointPath").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 1500
+                    readTimeout = 2000
+                }
+                JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+            }.getOrNull() ?: return@repeat
+            val running = snap.optBoolean("running", false)
+            if (running) {
+                prog = (prog + 0.04f).coerceAtMost(0.92f)
+                setState(ManagedModuleId.OPENCODE, ModuleInstallState.Downloading(prog))
+            } else {
+                val exit = if (snap.isNull("exit_code")) -1 else snap.optInt("exit_code", -1)
+                return exit == 0
+            }
+        }
+        return false
+    }
 }

@@ -21,6 +21,7 @@ dependencies {
     implementation(project(":core:vault"))
     implementation(project(":core:orchestrator"))
     implementation(project(":feature:browser"))
+    implementation(project(":feature:terminal"))
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
 }

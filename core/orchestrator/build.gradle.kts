@@ -16,5 +16,7 @@ android {
 
 dependencies {
     implementation(project(":core:vault"))
+    implementation(libs.commons.compress)
+    implementation(libs.tukaani.xz)
     implementation(libs.kotlinx.coroutines.android)
 }
