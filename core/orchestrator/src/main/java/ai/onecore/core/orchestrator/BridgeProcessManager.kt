@@ -53,6 +53,17 @@ class BridgeProcessManager(private val context: Context) {
         return if (f.exists()) f.readText().trim() else ""
     }
 
+    fun authHeaderName(): String? {
+        val tok = csrfToken()
+        if (tok.isBlank()) return null
+        val t12 = tok.padEnd(12, ' ').take(12)
+        return "x-ag${t12}_9qx"
+    }
+
+    fun applyAuth(conn: HttpURLConnection) {
+        authHeaderName()?.let { conn.setRequestProperty(it, "1") }
+    }
+
     private fun unpackGlibcIfNeeded() {
         val marker = File(glibcDir, ".unpacked_v1")
         if (marker.exists()) return

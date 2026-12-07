@@ -19,7 +19,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val vault = remember { VaultRepository(applicationContext) }
             val bridge = remember { BridgeProcessManager(applicationContext) }
-            val moduleManager = remember { ModuleManager(applicationContext) }
+            val moduleManager = remember { ModuleManager(applicationContext, bridge) }
             LaunchedEffect(Unit) { bridge.ensureStarted() }
             OneCoreTheme(darkTheme = true) {
                 OneCoreChatScreen(

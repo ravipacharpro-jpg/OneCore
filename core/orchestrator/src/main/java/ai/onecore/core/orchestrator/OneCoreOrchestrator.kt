@@ -50,7 +50,7 @@ interface AgentAdapter {
     ): Flow<OrchestratorEvent>
 }
 
-class OpenCodeAdapter : AgentAdapter {
+class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
     override val kind = AgentKind.OPENCODE
 
     override fun runPrompt(
@@ -62,7 +62,7 @@ class OpenCodeAdapter : AgentAdapter {
         emit(OrchestratorEvent.StepUpdate(step1))
 
         // Try local OpenCode engine first (supports free built-in models with zero API key)
-        val localReply = tryLocalOpenCode(prompt)
+        val localReply = tryLocalOpenCode(prompt, bridge)
         if (localReply != null) {
             val stepLocal = AgentStep(title = "OpenCode Local Engine", detail = "Executed via on-device opencode serve", state = TaskStepState.COMPLETED)
             emit(OrchestratorEvent.StepUpdate(stepLocal))
@@ -135,10 +135,11 @@ class OpenCodeAdapter : AgentAdapter {
         )
     }.flowOn(Dispatchers.IO)
 
-    private fun tryLocalOpenCode(prompt: String): String? = runCatching {
+    private fun tryLocalOpenCode(prompt: String, bridge: BridgeProcessManager?): String? = runCatching {
         val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
             connectTimeout = 800
             readTimeout = 1000
+            bridge?.applyAuth(this)
         }
         if (statusConn.responseCode !in 200..299) return@runCatching null
         val statusJson = JSONObject(statusConn.inputStream.bufferedReader().use { it.readText() })
@@ -151,6 +152,7 @@ class OpenCodeAdapter : AgentAdapter {
             readTimeout = 8000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
+            bridge?.applyAuth(this)
         }
         createConn.outputStream.use { it.write("{}".toByteArray()) }
         if (createConn.responseCode !in 200..299) return@runCatching null
@@ -163,6 +165,7 @@ class OpenCodeAdapter : AgentAdapter {
             readTimeout = 60000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
+            bridge?.applyAuth(this)
         }
         val body = JSONObject().put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
         msgConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -247,7 +250,8 @@ class AntigravityAdapter : AgentAdapter {
 }
 
 class OneCoreOrchestrator(
-    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(), AntigravityAdapter()),
+    bridge: BridgeProcessManager? = null,
+    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge), AntigravityAdapter()),
 ) {
     private val registry: Map<AgentKind, AgentAdapter> = adapters.associateBy { it.kind }
 

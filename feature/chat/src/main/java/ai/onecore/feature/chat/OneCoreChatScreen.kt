@@ -100,7 +100,7 @@ fun OneCoreChatScreen(
     vault: VaultRepository,
     bridge: BridgeProcessManager,
     moduleManager: ModuleManager,
-    orchestrator: OneCoreOrchestrator = remember { OneCoreOrchestrator() },
+    orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val manifest by vault.manifest.collectAsState()
     val moduleInfos by moduleManager.modules.collectAsState()

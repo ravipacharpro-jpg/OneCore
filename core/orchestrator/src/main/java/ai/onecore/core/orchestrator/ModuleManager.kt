@@ -39,7 +39,10 @@ data class ManagedModuleInfo(
     val state: ModuleInstallState,
 )
 
-class ModuleManager(private val context: Context) {
+class ModuleManager(
+    private val context: Context,
+    private val bridge: BridgeProcessManager,
+) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("onecore_modules", Context.MODE_PRIVATE)
     private val rootDir = File(context.filesDir, "onecore-modules").apply { mkdirs() }
@@ -196,6 +199,7 @@ class ModuleManager(private val context: Context) {
                 connectTimeout = 1500
                 readTimeout = 4000
                 doOutput = true
+                bridge.applyAuth(this)
             }
             conn.outputStream.use { it.write("{}".toByteArray()) }
             conn.responseCode in 200..299
@@ -209,6 +213,7 @@ class ModuleManager(private val context: Context) {
                 val c = (URL("${BridgeProcessManager.BASE_URL}$endpointPath").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 1500
                     readTimeout = 2000
+                    bridge.applyAuth(this)
                 }
                 JSONObject(c.inputStream.bufferedReader().use { it.readText() })
             }.getOrNull() ?: return@repeat
