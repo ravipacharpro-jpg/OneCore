@@ -37,25 +37,36 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,8 +82,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -91,7 +100,8 @@ fun OneCoreChatScreen(
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
     var isRunning by remember { mutableStateOf(false) }
 
-    var showHubSheet by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
 
@@ -105,102 +115,176 @@ fun OneCoreChatScreen(
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            OneCoreTopBar(
-                activeAgent = activeAgent,
-                githubConnected = manifest.providers.firstOrNull { it.provider == "github" }?.isConnected == true,
-                onOpenHub = { showHubSheet = true },
-                onOpenObscura = { showObscuraSheet = true },
-                onQuickGitHub = {
-                    pendingTokenRequest = TokenRequestPayload(
-                        requestId = "gh-${System.currentTimeMillis()}",
-                        provider = "github",
-                        accountLabel = "personal",
-                        reason = "Connect GitHub for repo access and CI builds",
-                        scopes = listOf("repo", "workflow", "read:user"),
-                    )
-                },
-            )
-        },
-        bottomBar = {
-            OneCoreComposer(
-                value = input,
-                onValueChange = { input = it },
-                enabled = !isRunning && input.isNotBlank(),
-                activeAgent = activeAgent,
-                onSend = {
-                    val text = input.trim()
-                    if (text.isEmpty() || isRunning) return@OneCoreComposer
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    input = ""
-                    messages.add(ChatMessage(isUser = true, agent = activeAgent, text = text))
-                    liveSteps.clear()
-                    isRunning = true
-                    scope.launch {
-                        orchestrator.dispatch(activeAgent, text, manifest) { vault.getToken(it) }.collect { event ->
-                            when (event) {
-                                is OrchestratorEvent.StepUpdate -> {
-                                    val idx = liveSteps.indexOfFirst { it.id == event.step.id }
-                                    if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
-                                }
-                                is OrchestratorEvent.ContentDelta -> Unit
-                                is OrchestratorEvent.NeedsToken -> {
-                                    pendingTokenRequest = TokenRequestPayload(
-                                        requestId = "${event.provider}-${System.currentTimeMillis()}",
-                                        provider = event.provider,
-                                        accountLabel = "default",
-                                        reason = event.reason,
-                                        scopes = listOf("api"),
-                                    )
-                                }
-                                is OrchestratorEvent.Completed -> {
-                                    liveSteps.clear()
-                                    messages.add(event.finalMessage)
-                                    isRunning = false
-                                }
-                            }
-                        }
+    fun sendCurrentMessage() {
+        val text = input.trim()
+        if (text.isEmpty() || isRunning) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        input = ""
+        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = text))
+        liveSteps.clear()
+        isRunning = true
+        scope.launch {
+            orchestrator.dispatch(activeAgent, text, manifest) { vault.getToken(it) }.collect { event ->
+                when (event) {
+                    is OrchestratorEvent.StepUpdate -> {
+                        val idx = liveSteps.indexOfFirst { it.id == event.step.id }
+                        if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
                     }
-                },
-            )
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            if (messages.isEmpty()) {
-                EmptyWorkspaceState(
-                    activeAgent = activeAgent,
-                    manifest = manifest,
-                    onSelectAgent = { activeAgent = it },
-                    onConnectGitHub = {
+                    is OrchestratorEvent.ContentDelta -> Unit
+                    is OrchestratorEvent.NeedsToken -> {
                         pendingTokenRequest = TokenRequestPayload(
-                            requestId = "gh-${System.currentTimeMillis()}",
-                            provider = "github",
-                            accountLabel = "personal",
-                            reason = "Connect GitHub for repo access and CI builds",
-                            scopes = listOf("repo", "workflow"),
+                            requestId = "${event.provider}-${System.currentTimeMillis()}",
+                            provider = event.provider,
+                            accountLabel = "default",
+                            reason = event.reason,
+                            scopes = listOf("api"),
                         )
-                    },
-                    onOpenObscura = { showObscuraSheet = true },
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                ) {
-                    items(messages, key = { it.id }) { msg ->
-                        MessageBubble(msg = msg)
                     }
-                    if (liveSteps.isNotEmpty()) {
-                        item(key = "live-steps") {
-                            ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
+                    is OrchestratorEvent.Completed -> {
+                        liveSteps.clear()
+                        messages.add(event.finalMessage)
+                        isRunning = false
+                    }
+                }
+            }
+        }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.widthIn(max = 300.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "OneCore",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    NavigationDrawerItem(
+                        label = { Text("New Chat") },
+                        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            messages.clear()
+                            liveSteps.clear()
+                            scope.launch { drawerState.close() }
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    )
+
+                    Text(
+                        text = "Agents",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    AgentKind.entries.forEach { kind ->
+                        NavigationDrawerItem(
+                            label = { Text(kind.displayName) },
+                            icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
+                            selected = kind == activeAgent,
+                            onClick = {
+                                activeAgent = kind
+                                scope.launch { drawerState.close() }
+                            },
+                        )
+                    }
+
+                    Text(
+                        text = "Tools",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Obscura Browser") },
+                        icon = { Icon(Icons.Rounded.Language, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showObscuraSheet = true
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    )
+
+                    Spacer(modifier = Modifier.weight(1f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    NavigationDrawerItem(
+                        label = { Text("Settings") },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            showSettingsSheet = true
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    )
+                }
+            }
+        },
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                OneCoreTopBar(
+                    activeAgent = activeAgent,
+                    onOpenMenu = { scope.launch { drawerState.open() } },
+                    onNewChat = {
+                        messages.clear()
+                        liveSteps.clear()
+                    },
+                    onOpenSettings = { showSettingsSheet = true },
+                )
+            },
+            bottomBar = {
+                OneCoreComposer(
+                    value = input,
+                    onValueChange = { input = it },
+                    enabled = !isRunning && input.isNotBlank(),
+                    activeAgent = activeAgent,
+                    onSend = ::sendCurrentMessage,
+                )
+            },
+        ) { padding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                if (messages.isEmpty()) {
+                    EmptyWorkspaceState(
+                        activeAgent = activeAgent,
+                        onSelectAgent = { activeAgent = it },
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        items(messages, key = { it.id }) { msg ->
+                            MessageBubble(msg = msg)
+                        }
+                        if (liveSteps.isNotEmpty()) {
+                            item(key = "live-steps") {
+                                ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
+                            }
                         }
                     }
                 }
@@ -208,25 +292,30 @@ fun OneCoreChatScreen(
         }
     }
 
-    if (showHubSheet) {
-        AgentHubSheet(
+    if (showSettingsSheet) {
+        SettingsSheet(
             activeAgent = activeAgent,
             manifest = manifest,
-            onSelectAgent = {
-                activeAgent = it
-                showHubSheet = false
+            onSelectAgent = { activeAgent = it },
+            onOpenObscura = {
+                showSettingsSheet = false
+                showObscuraSheet = true
             },
             onRequestToken = { provider ->
-                showHubSheet = false
+                showSettingsSheet = false
                 pendingTokenRequest = TokenRequestPayload(
                     requestId = "$provider-${System.currentTimeMillis()}",
                     provider = provider,
                     accountLabel = "default",
-                    reason = "Save $provider credential to OneCore Vault",
+                    reason = if (provider == "github") {
+                        "Connect GitHub for repo access and CI builds"
+                    } else {
+                        "Add your $provider API key to enable live responses"
+                    },
                     scopes = if (provider == "github") listOf("repo", "workflow") else listOf("api"),
                 )
             },
-            onDismiss = { showHubSheet = false },
+            onDismiss = { showSettingsSheet = false },
         )
     }
 
@@ -249,21 +338,22 @@ fun OneCoreChatScreen(
 @Composable
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
-    githubConnected: Boolean,
-    onOpenHub: () -> Unit,
-    onOpenObscura: () -> Unit,
-    onQuickGitHub: () -> Unit,
+    onOpenMenu: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
         Column(modifier = Modifier.statusBarsPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column {
+                IconButton(onClick = onOpenMenu) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
+                }
+                Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
                     Text("OneCore", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         text = activeAgent.displayName,
@@ -271,38 +361,11 @@ private fun OneCoreTopBar(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        onClick = onQuickGitHub,
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Code,
-                                contentDescription = null,
-                                tint = if (githubConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = if (githubConnected) "GitHub" else "Connect",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
-                    }
-
-                    IconButton(onClick = onOpenObscura) {
-                        Icon(Icons.Rounded.Language, contentDescription = "Obscura Browser")
-                    }
-                    IconButton(onClick = onOpenHub) {
-                        Icon(Icons.Rounded.Hub, contentDescription = "Agents & Vault")
-                    }
+                IconButton(onClick = onNewChat) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Chat")
+                }
+                IconButton(onClick = onOpenSettings) {
+                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -336,7 +399,7 @@ private fun OneCoreComposer(
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
-                    placeholder = { Text("Ask ${activeAgent.displayName}...") },
+                    placeholder = { Text("Message ${activeAgent.displayName}...") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = { if (enabled) onSend() }),
@@ -444,10 +507,7 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 @Composable
 private fun EmptyWorkspaceState(
     activeAgent: AgentKind,
-    manifest: CapabilityManifest,
     onSelectAgent: (AgentKind) -> Unit,
-    onConnectGitHub: () -> Unit,
-    onOpenObscura: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -459,7 +519,7 @@ private fun EmptyWorkspaceState(
         Text("OneCore", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Unified workspace for OpenCode, Antigravity, GitHub, and Obscura.",
+            text = "Choose an agent to start a conversation.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -478,11 +538,15 @@ private fun EmptyWorkspaceState(
                     shape = OneCoreTokens.Radii.Card,
                     color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(kind.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = kind.subtitle,
                             style = MaterialTheme.typography.bodySmall,
@@ -494,35 +558,16 @@ private fun EmptyWorkspaceState(
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(14.dp))
-        Surface(
-            shape = OneCoreTokens.Radii.Card,
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Capability Manifest", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                Text(manifest.summaryLine(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(onClick = onConnectGitHub, shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
-                        Text("GitHub Connect", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                    }
-                    Surface(onClick = onOpenObscura, shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
-                        Text("Obscura Browser", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp))
-                    }
-                }
-            }
-        }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AgentHubSheet(
+private fun SettingsSheet(
     activeAgent: AgentKind,
     manifest: CapabilityManifest,
     onSelectAgent: (AgentKind) -> Unit,
+    onOpenObscura: () -> Unit,
     onRequestToken: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -540,32 +585,39 @@ private fun AgentHubSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Agents & Vault", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            AgentKind.entries.forEach { kind ->
-                Surface(
-                    onClick = { onSelectAgent(kind) },
-                    shape = OneCoreTokens.Radii.Card,
-                    color = if (kind == activeAgent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+            Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+            Text("Active Agent", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AgentKind.entries.forEach { kind ->
+                    val selected = kind == activeAgent
+                    Surface(
+                        onClick = { onSelectAgent(kind) },
+                        shape = OneCoreTokens.Radii.Card,
+                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
                     ) {
-                        Column {
-                            Text(kind.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(kind.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (kind == activeAgent) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(kind.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            if (selected) {
+                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Connected Accounts", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+            Text("Accounts & Token Vault", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
             manifest.providers.forEach { cred ->
                 Surface(
                     onClick = { onRequestToken(cred.provider) },
@@ -585,11 +637,33 @@ private fun AgentHubSheet(
                             }
                         }
                         Text(
-                            text = if (cred.isConnected) "Connected" else "Connect",
+                            text = if (cred.isConnected) "Connected" else "Configure",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (cred.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                onClick = onOpenObscura,
+                shape = OneCoreTokens.Radii.Card,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text("Obscura Agent Browser", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("SSRF-guarded headless inspection", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(modifier = Modifier.height(6.dp))
