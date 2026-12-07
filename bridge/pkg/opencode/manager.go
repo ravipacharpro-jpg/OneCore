@@ -198,6 +198,17 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 	if !hasTmp && prefix != "" {
 		env = append(env, "TMPDIR="+filepath.Join(prefix, "tmp"))
 	}
+	if runtime.GOOS == "android" {
+		if pAddr := localDNSProxyAddr(); pAddr != "" {
+			env = append(env,
+				"HTTP_PROXY="+pAddr,
+				"HTTPS_PROXY="+pAddr,
+				"http_proxy="+pAddr,
+				"https_proxy="+pAddr,
+				"NO_PROXY=127.0.0.1,localhost",
+			)
+		}
+	}
 	cmd.Env = env
 	return cmd, nil
 }
