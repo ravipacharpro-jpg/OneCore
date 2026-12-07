@@ -139,29 +139,46 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
     private fun tryLocalOpenCode(prompt: String, bridge: BridgeProcessManager?, selectedModel: ModelOption?): String? = runCatching {
         val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 800
-            readTimeout = 1000
+            connectTimeout = 1000
+            readTimeout = 2000
             bridge?.applyAuth(this)
         }
         if (statusConn.responseCode !in 200..299) return@runCatching null
         val statusJson = JSONObject(statusConn.inputStream.bufferedReader().use { it.readText() })
         if (!statusJson.optBoolean("installed", false)) return@runCatching null
 
-        // Create or reuse a local OpenCode session via the bridge
         val createConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 3000
-            readTimeout = 8000
+            connectTimeout = 4000
+            readTimeout = 15000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             bridge?.applyAuth(this)
         }
         createConn.outputStream.use { it.write("{}".toByteArray()) }
         if (createConn.responseCode !in 200..299) return@runCatching null
-        val sessionId = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() }).optString("id")
+        val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
+        val sessionId = (createJson.optJSONObject("data") ?: createJson).optString("id")
         if (sessionId.isBlank()) return@runCatching null
 
-        val msgConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message").openConnection() as HttpURLConnection).apply {
+        if (selectedModel != null) {
+            val modelConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/model").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 3000
+                readTimeout = 5000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                bridge?.applyAuth(this)
+            }
+            val modelBody = JSONObject().put(
+                "model",
+                JSONObject().put("providerID", selectedModel.providerId).put("id", selectedModel.modelId),
+            )
+            modelConn.outputStream.use { it.write(modelBody.toString().toByteArray(Charsets.UTF_8)) }
+            runCatching { modelConn.responseCode }
+        }
+
+        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
             readTimeout = 60000
@@ -169,22 +186,38 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             setRequestProperty("Content-Type", "application/json")
             bridge?.applyAuth(this)
         }
-        val body = JSONObject().apply {
-            put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
-            if (selectedModel != null) {
-                put("model", JSONObject().put("providerID", selectedModel.providerId).put("modelID", selectedModel.modelId))
+        val body = JSONObject().put("text", prompt)
+        promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (promptConn.responseCode !in 200..299) return@runCatching null
+
+        // Poll session messages for the assistant reply
+        repeat(45) {
+            Thread.sleep(700)
+            val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 5000
+                bridge?.applyAuth(this)
+            }
+            if (listConn.responseCode !in 200..299) return@repeat
+            val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
+            val arr = listJson.optJSONArray("data") ?: return@repeat
+            for (i in 0 until arr.length()) {
+                val msg = arr.optJSONObject(i) ?: continue
+                if (msg.optString("role") != "assistant") continue
+                val timeObj = msg.optJSONObject("time")
+                val completed = timeObj != null && !timeObj.isNull("completed")
+                val parts = msg.optJSONArray("parts") ?: continue
+                val text = buildString {
+                    for (j in 0 until parts.length()) {
+                        val p = parts.optJSONObject(j) ?: continue
+                        if (p.optString("type") == "text") append(p.optString("text"))
+                    }
+                }
+                if (completed && text.isNotBlank()) return@runCatching text
             }
         }
-        msgConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        if (msgConn.responseCode !in 200..299) return@runCatching null
-        val resp = JSONObject(msgConn.inputStream.bufferedReader().use { it.readText() })
-        val parts = resp.optJSONArray("parts") ?: return@runCatching resp.toString()
-        buildString {
-            for (i in 0 until parts.length()) {
-                val p = parts.getJSONObject(i)
-                if (p.optString("type") == "text") append(p.optString("text"))
-            }
-        }.ifBlank { null }
+        null
     }.getOrNull()
 }
 

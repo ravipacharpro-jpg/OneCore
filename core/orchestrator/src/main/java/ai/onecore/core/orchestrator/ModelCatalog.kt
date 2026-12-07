@@ -16,30 +16,29 @@ data class ModelOption(
 object BridgeCatalog {
     suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/provider").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/model").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 3000
-                readTimeout = 5000
+                connectTimeout = 4000
+                readTimeout = 15000
                 bridge.applyAuth(this)
             }
             if (conn.responseCode !in 200..299) return@runCatching emptyList()
             val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val allArr = root.optJSONArray("all") ?: return@runCatching emptyList()
+            val arr = root.optJSONArray("data") ?: return@runCatching emptyList()
             val list = mutableListOf<ModelOption>()
-            for (i in 0 until allArr.length()) {
-                val prov = allArr.optJSONObject(i) ?: continue
-                val pid = prov.optString("id")
-                val modelsObj = prov.optJSONObject("models") ?: continue
-                val keys = modelsObj.keys()
-                while (keys.hasNext()) {
-                    val mid = keys.next()
-                    val m = modelsObj.optJSONObject(mid)
-                    val name = m?.optString("name")?.ifBlank { mid } ?: mid
-                    val cost = m?.optJSONObject("cost")
-                    val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
-                        (cost != null && cost.optDouble("input", 1.0) == 0.0 && cost.optDouble("output", 1.0) == 0.0)
-                    list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
-                }
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                if (m.optString("type", "chat") != "chat") continue
+                if (!m.optBoolean("enabled", true)) continue
+                if (m.optString("status") == "deprecated") continue
+                val pid = m.optString("providerID")
+                val mid = m.optString("id")
+                val name = m.optString("name").ifBlank { mid }
+                val costArr = m.optJSONArray("cost")
+                val firstCost = costArr?.optJSONObject(0)
+                val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
+                    (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
+                list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
             }
             list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
         }.getOrDefault(emptyList())
