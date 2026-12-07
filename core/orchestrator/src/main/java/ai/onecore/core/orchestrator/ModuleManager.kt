@@ -53,7 +53,12 @@ class ModuleManager(
     private fun loadInitialStates(): List<ManagedModuleInfo> = ManagedModuleId.entries.map { mod ->
         val installedVer = prefs.getString("ver_${mod.id}", null)
         val pendingUpdate = prefs.getString("upd_${mod.id}", null)
-        val state = if (!installedVer.isNullOrBlank()) {
+        val binaryPresent = if (mod == ManagedModuleId.OPENCODE) {
+            File(bridge.homeDir, ".opencode/bin/opencode").exists()
+        } else {
+            true
+        }
+        val state = if (!installedVer.isNullOrBlank() && binaryPresent) {
             ModuleInstallState.Installed(installedVer, pendingUpdate)
         } else {
             ModuleInstallState.NotInstalled
@@ -77,11 +82,19 @@ class ModuleManager(
         scope.launch {
             setState(mod, ModuleInstallState.Downloading(0.05f))
 
-            if (mod == ManagedModuleId.OPENCODE && tryBridgeInstall("/api/opencode/install")) {
-                setState(mod, ModuleInstallState.Installing)
-                delay(500)
-                prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
-                setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
+            if (mod == ManagedModuleId.OPENCODE) {
+                if (!bridge.awaitReady()) {
+                    setState(mod, ModuleInstallState.Failed("Bridge not ready. Tap to retry."))
+                    return@launch
+                }
+                if (tryBridgeInstall("/api/opencode/install")) {
+                    setState(mod, ModuleInstallState.Installing)
+                    delay(500)
+                    prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
+                    setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
+                } else {
+                    setState(mod, ModuleInstallState.Failed("OpenCode install failed. Tap to retry."))
+                }
                 return@launch
             }
 

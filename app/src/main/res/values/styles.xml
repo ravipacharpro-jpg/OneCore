@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.OneCore" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#111317</item>
+        <item name="android:statusBarColor">#111317</item>
+        <item name="android:navigationBarColor">#111317</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

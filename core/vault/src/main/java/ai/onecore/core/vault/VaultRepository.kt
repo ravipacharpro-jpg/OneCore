@@ -1,11 +1,16 @@
 package ai.onecore.core.vault
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 data class ProviderCredential(
     val provider: String,
@@ -32,24 +37,33 @@ data class TokenRequestPayload(
     val scopes: List<String>,
 )
 
-class VaultRepository(context: Context) {
-    private val masterKey = MasterKey.Builder(context)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+class VaultRepository(private val context: Context) {
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var prefs: SharedPreferences? = null
 
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "onecore_vault",
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-    )
-
-    private val _manifest = MutableStateFlow(buildManifest())
+    private val _manifest = MutableStateFlow(emptyManifest())
     val manifest: StateFlow<CapabilityManifest> = _manifest.asStateFlow()
 
+    init {
+        ioScope.launch {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            prefs = EncryptedSharedPreferences.create(
+                context,
+                "onecore_vault",
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
+            _manifest.value = buildManifest()
+        }
+    }
+
     fun saveToken(provider: String, accountLabel: String, token: String, scopes: List<String>) {
-        prefs.edit()
+        val p = prefs ?: return
+        p.edit()
             .putString("tok_$provider", token.trim())
             .putString("lbl_$provider", accountLabel.ifBlank { "default" })
             .putString("scp_$provider", scopes.joinToString(","))
@@ -58,7 +72,8 @@ class VaultRepository(context: Context) {
     }
 
     fun removeToken(provider: String) {
-        prefs.edit()
+        val p = prefs ?: return
+        p.edit()
             .remove("tok_$provider")
             .remove("lbl_$provider")
             .remove("scp_$provider")
@@ -66,16 +81,24 @@ class VaultRepository(context: Context) {
         _manifest.value = buildManifest()
     }
 
-    fun hasToken(provider: String): Boolean = !prefs.getString("tok_$provider", null).isNullOrBlank()
+    fun hasToken(provider: String): Boolean = !prefs?.getString("tok_$provider", null).isNullOrBlank()
 
-    fun getToken(provider: String): String? = prefs.getString("tok_$provider", null)?.takeIf { it.isNotBlank() }
+    fun getToken(provider: String): String? = prefs?.getString("tok_$provider", null)?.takeIf { it.isNotBlank() }
+
+    private fun emptyManifest(): CapabilityManifest = CapabilityManifest(
+        providers = listOf("github", "antigravity", "opencode").map {
+            ProviderCredential(it, "Not connected", emptyList(), false)
+        },
+        tools = listOf("obscura-browser", "github-connect", "orchestrator-bus"),
+    )
 
     private fun buildManifest(): CapabilityManifest {
+        val pStore = prefs ?: return emptyManifest()
         val known = listOf("github", "antigravity", "opencode")
         val list = known.map { p ->
-            val tok = prefs.getString("tok_$p", null)
-            val lbl = prefs.getString("lbl_$p", null) ?: "Not connected"
-            val scp = prefs.getString("scp_$p", null)?.split(",")?.filter { it.isNotBlank() }.orEmpty()
+            val tok = pStore.getString("tok_$p", null)
+            val lbl = pStore.getString("lbl_$p", null) ?: "Not connected"
+            val scp = pStore.getString("scp_$p", null)?.split(",")?.filter { it.isNotBlank() }.orEmpty()
             ProviderCredential(
                 provider = p,
                 accountLabel = lbl,

@@ -26,7 +26,7 @@ class BridgeProcessManager(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val homeDir = File(context.filesDir, "onecore-home").apply { mkdirs() }
     val prefixDir = File(context.filesDir, "onecore-usr").apply { mkdirs() }
-    val glibcDir = File(context.filesDir, "onecore-glibc").apply { mkdirs() }
+    val glibcDir = prefixDir
     val workspaceDir = File(homeDir, "workspace").apply { mkdirs() }
 
     private var process: Process? = null
@@ -38,14 +38,28 @@ class BridgeProcessManager(private val context: Context) {
         scope.launch {
             unpackGlibcIfNeeded()
             startBridgeProcess()
-            repeat(20) {
-                if (pingBridge()) {
+            repeat(30) {
+                if (pingBridge() && csrfToken().isNotBlank()) {
                     _running.value = true
                     return@launch
                 }
                 delay(250)
             }
         }
+    }
+
+    suspend fun awaitReady(timeoutMs: Long = 10000L): Boolean {
+        ensureStarted()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (_running.value && csrfToken().isNotBlank()) return true
+            if (pingBridge() && csrfToken().isNotBlank()) {
+                _running.value = true
+                return true
+            }
+            delay(250)
+        }
+        return false
     }
 
     fun csrfToken(): String {
@@ -65,7 +79,7 @@ class BridgeProcessManager(private val context: Context) {
     }
 
     private fun unpackGlibcIfNeeded() {
-        val marker = File(glibcDir, ".unpacked_v1")
+        val marker = File(prefixDir, ".glibc_unpacked_v1")
         if (marker.exists()) return
         runCatching {
             context.assets.open("glibc-min-arm64.tar.xz").use { raw ->
@@ -73,8 +87,8 @@ class BridgeProcessManager(private val context: Context) {
                     TarArchiveInputStream(xz).use { tar ->
                         var entry = tar.nextEntry
                         while (entry != null) {
-                            val out = File(glibcDir, entry.name)
-                            if (out.canonicalPath.startsWith(glibcDir.canonicalPath)) {
+                            val out = File(prefixDir, entry.name)
+                            if (out.canonicalPath.startsWith(prefixDir.canonicalPath)) {
                                 if (entry.isDirectory) {
                                     out.mkdirs()
                                 } else {
