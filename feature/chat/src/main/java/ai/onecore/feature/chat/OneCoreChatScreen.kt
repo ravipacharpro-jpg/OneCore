@@ -8,6 +8,7 @@ import ai.onecore.core.orchestrator.OneCoreOrchestrator
 import ai.onecore.core.orchestrator.OrchestratorEvent
 import ai.onecore.core.orchestrator.TaskStepState
 import ai.onecore.core.vault.CapabilityManifest
+import ai.onecore.core.vault.GitHubSignInSheet
 import ai.onecore.core.vault.TokenRequestPayload
 import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
@@ -103,6 +104,7 @@ fun OneCoreChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
+    var showGitHubSignIn by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
 
     val listState = rememberLazyListState()
@@ -303,17 +305,17 @@ fun OneCoreChatScreen(
             },
             onRequestToken = { provider ->
                 showSettingsSheet = false
-                pendingTokenRequest = TokenRequestPayload(
-                    requestId = "$provider-${System.currentTimeMillis()}",
-                    provider = provider,
-                    accountLabel = "default",
-                    reason = if (provider == "github") {
-                        "Connect GitHub for repo access and CI builds"
-                    } else {
-                        "Add your $provider API key to enable live responses"
-                    },
-                    scopes = if (provider == "github") listOf("repo", "workflow") else listOf("api"),
-                )
+                if (provider == "github") {
+                    showGitHubSignIn = true
+                } else {
+                    pendingTokenRequest = TokenRequestPayload(
+                        requestId = "$provider-${System.currentTimeMillis()}",
+                        provider = provider,
+                        accountLabel = "default",
+                        reason = "Add your $provider API key to enable live responses",
+                        scopes = listOf("api"),
+                    )
+                }
             },
             onDismiss = { showSettingsSheet = false },
         )
@@ -321,6 +323,33 @@ fun OneCoreChatScreen(
 
     if (showObscuraSheet) {
         ObscuraBrowserSheet(onDismiss = { showObscuraSheet = false })
+    }
+
+    if (showGitHubSignIn) {
+        val ghCred = manifest.providers.firstOrNull { it.provider == "github" }
+        GitHubSignInSheet(
+            isConnected = ghCred?.isConnected == true,
+            connectedUser = ghCred?.accountLabel ?: "",
+            onSignedIn = { username, token ->
+                vault.saveToken("github", username, token, listOf("repo", "workflow", "read:user"))
+                showGitHubSignIn = false
+            },
+            onDisconnect = {
+                vault.removeToken("github")
+                showGitHubSignIn = false
+            },
+            onFallbackManualToken = {
+                showGitHubSignIn = false
+                pendingTokenRequest = TokenRequestPayload(
+                    requestId = "github-${System.currentTimeMillis()}",
+                    provider = "github",
+                    accountLabel = "personal",
+                    reason = "Paste a GitHub Personal Access Token",
+                    scopes = listOf("repo", "workflow"),
+                )
+            },
+            onDismiss = { showGitHubSignIn = false },
+        )
     }
 
     pendingTokenRequest?.let { req ->

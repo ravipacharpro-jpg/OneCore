@@ -84,7 +84,7 @@ fun ObscuraBrowserSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    var urlInput by remember { mutableStateOf("https://github.com/h4ckf0r0day/obscura") }
+    var urlInput by remember { mutableStateOf("") }
     var lastResult by remember { mutableStateOf<ObscuraFetchResult?>(null) }
     var loading by remember { mutableStateOf(false) }
 
@@ -104,8 +104,8 @@ fun ObscuraBrowserSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(Icons.Rounded.Language, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Obscura Agent Browser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("SSRF-guarded headless inspection", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Obscura Browser", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("Headless agent browser", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
@@ -113,7 +113,7 @@ fun ObscuraBrowserSheet(
             OutlinedTextField(
                 value = urlInput,
                 onValueChange = { urlInput = it },
-                label = { Text("Target URL") },
+                placeholder = { Text("https://...") },
                 singleLine = true,
                 shape = OneCoreTokens.Radii.Card,
                 modifier = Modifier.fillMaxWidth(),

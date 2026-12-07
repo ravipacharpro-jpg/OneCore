@@ -18,9 +18,12 @@ jobs:
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
       - name: Restore persistent debug keystore
-        if: ${{ secrets.ONECORE_DEBUG_KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ONECORE_DEBUG_KEYSTORE_B64 }}
         run: |
-          echo "${{ secrets.ONECORE_DEBUG_KEYSTORE_B64 }}" | base64 -d > app/debug.jks
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/debug.jks
+          fi
       - name: Build OneCore Debug APK
         run: |
           chmod +x gradlew
