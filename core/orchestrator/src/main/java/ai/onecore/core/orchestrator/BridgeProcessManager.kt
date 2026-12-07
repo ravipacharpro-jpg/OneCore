@@ -79,8 +79,12 @@ class BridgeProcessManager(private val context: Context) {
     }
 
     private fun unpackGlibcIfNeeded() {
-        val marker = File(prefixDir, ".glibc_unpacked_v1")
-        if (marker.exists()) return
+        val loader = File(prefixDir, "glibc/lib/ld-linux-aarch64.so.1")
+        val marker = File(prefixDir, ".glibc_unpacked_v2")
+        if (marker.exists() && loader.exists()) {
+            loader.setExecutable(true, false)
+            return
+        }
         runCatching {
             context.assets.open("glibc-min-arm64.tar.xz").use { raw ->
                 XZInputStream(BufferedInputStream(raw)).use { xz ->
@@ -94,7 +98,7 @@ class BridgeProcessManager(private val context: Context) {
                                 } else {
                                     out.parentFile?.mkdirs()
                                     out.outputStream().use { tar.copyTo(it) }
-                                    if ((entry.mode and 0b001_000_000) != 0) {
+                                    if ((entry.mode and 0b001_000_000) != 0 || out.name.contains("ld-linux")) {
                                         out.setExecutable(true, false)
                                     }
                                 }
@@ -104,6 +108,7 @@ class BridgeProcessManager(private val context: Context) {
                     }
                 }
             }
+            loader.setExecutable(true, false)
             marker.writeText("ok")
         }
     }

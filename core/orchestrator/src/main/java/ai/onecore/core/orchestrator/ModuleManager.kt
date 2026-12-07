@@ -87,7 +87,7 @@ class ModuleManager(
                     setState(mod, ModuleInstallState.Failed("Bridge not ready. Tap to retry."))
                     return@launch
                 }
-                if (tryBridgeInstall("/api/opencode/install")) {
+                if (tryBridgeInstall("/api/opencode/cli/install", "/api/opencode/cli/job")) {
                     setState(mod, ModuleInstallState.Installing)
                     delay(500)
                     prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
@@ -205,12 +205,12 @@ class ModuleManager(
         true
     }.getOrDefault(false)
 
-    private suspend fun tryBridgeInstall(endpointPath: String): Boolean {
+    private suspend fun tryBridgeInstall(startPath: String, pollPath: String): Boolean {
         val started = runCatching {
-            val conn = (URL("${BridgeProcessManager.BASE_URL}$endpointPath").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}$startPath").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 1500
-                readTimeout = 4000
+                connectTimeout = 2000
+                readTimeout = 5000
                 doOutput = true
                 bridge.applyAuth(this)
             }
@@ -220,22 +220,23 @@ class ModuleManager(
         if (!started) return false
 
         var prog = 0.1f
-        repeat(120) {
+        repeat(150) {
             delay(1000)
             val snap = runCatching {
-                val c = (URL("${BridgeProcessManager.BASE_URL}$endpointPath").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 1500
-                    readTimeout = 2000
+                val c = (URL("${BridgeProcessManager.BASE_URL}$pollPath").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2000
+                    readTimeout = 3000
                     bridge.applyAuth(this)
                 }
                 JSONObject(c.inputStream.bufferedReader().use { it.readText() })
             }.getOrNull() ?: return@repeat
-            val running = snap.optBoolean("running", false)
+            val job = snap.optJSONObject("job") ?: snap
+            val running = job.optBoolean("running", false)
             if (running) {
                 prog = (prog + 0.04f).coerceAtMost(0.92f)
                 setState(ManagedModuleId.OPENCODE, ModuleInstallState.Downloading(prog))
             } else {
-                val exit = if (snap.isNull("exit_code")) -1 else snap.optInt("exit_code", -1)
+                val exit = if (job.isNull("exit_code")) -1 else job.optInt("exit_code", -1)
                 return exit == 0
             }
         }
