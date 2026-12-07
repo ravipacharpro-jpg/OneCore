@@ -4,10 +4,12 @@ import ai.onecore.core.design.ModuleInstallAction
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.AgentStep
+import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatMessage
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
+import ai.onecore.core.orchestrator.ModelOption
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
@@ -19,6 +21,8 @@ import ai.onecore.core.vault.TokenRequestPayload
 import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -88,6 +92,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -105,6 +110,9 @@ fun OneCoreChatScreen(
     val manifest by vault.manifest.collectAsState()
     val moduleInfos by moduleManager.modules.collectAsState()
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
+    var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
+    var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
+    var showModelSheet by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
@@ -119,6 +127,7 @@ fun OneCoreChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
 
     LaunchedEffect(messages.size, liveSteps.size) {
         if (messages.isNotEmpty()) {
@@ -135,7 +144,7 @@ fun OneCoreChatScreen(
         liveSteps.clear()
         isRunning = true
         scope.launch {
-            orchestrator.dispatch(activeAgent, text, manifest) { vault.getToken(it) }.collect { event ->
+            orchestrator.dispatch(activeAgent, text, manifest, selectedModel) { vault.getToken(it) }.collect { event ->
                 when (event) {
                     is OrchestratorEvent.StepUpdate -> {
                         val idx = liveSteps.indexOfFirst { it.id == event.step.id }
@@ -264,7 +273,14 @@ fun OneCoreChatScreen(
             topBar = {
                 OneCoreTopBar(
                     activeAgent = activeAgent,
+                    selectedModel = selectedModel,
                     onOpenMenu = { scope.launch { drawerState.open() } },
+                    onOpenModels = {
+                        scope.launch {
+                            availableModels = BridgeCatalog.fetchOpenCodeModels(bridge)
+                            showModelSheet = true
+                        }
+                    },
                     onNewChat = {
                         messages.clear()
                         liveSteps.clear()
@@ -328,6 +344,23 @@ fun OneCoreChatScreen(
                 showSettingsSheet = false
                 if (provider == "github") {
                     showGitHubSignIn = true
+                } else if (provider == "antigravity") {
+                    scope.launch {
+                        val oauth = BridgeCatalog.startAntigravityGoogleLogin(bridge)
+                        oauth.onSuccess { url ->
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }.onFailure {
+                            pendingTokenRequest = TokenRequestPayload(
+                                requestId = "antigravity-${System.currentTimeMillis()}",
+                                provider = "antigravity",
+                                accountLabel = "google",
+                                reason = "Google OAuth Hub unavailable; paste Gemini API key",
+                                scopes = listOf("api"),
+                            )
+                        }
+                    }
                 } else {
                     pendingTokenRequest = TokenRequestPayload(
                         requestId = "$provider-${System.currentTimeMillis()}",
@@ -344,6 +377,18 @@ fun OneCoreChatScreen(
 
     if (showObscuraSheet) {
         ObscuraBrowserSheet(onDismiss = { showObscuraSheet = false })
+    }
+
+    if (showModelSheet) {
+        ModelPickerSheet(
+            models = availableModels,
+            selected = selectedModel,
+            onSelect = {
+                selectedModel = it
+                showModelSheet = false
+            },
+            onDismiss = { showModelSheet = false },
+        )
     }
 
     if (showGitHubSignIn) {
@@ -388,7 +433,9 @@ fun OneCoreChatScreen(
 @Composable
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
+    selectedModel: ModelOption?,
     onOpenMenu: () -> Unit,
+    onOpenModels: () -> Unit,
     onNewChat: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
@@ -402,10 +449,19 @@ private fun OneCoreTopBar(
                 IconButton(onClick = onOpenMenu) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
-                Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenModels() }
+                        .padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
+                ) {
                     Text("OneCore", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        text = activeAgent.displayName,
+                        text = if (activeAgent == AgentKind.OPENCODE && selectedModel != null) {
+                            "${activeAgent.displayName} · ${selectedModel.displayName}"
+                        } else {
+                            activeAgent.displayName
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
@@ -735,6 +791,77 @@ private fun SettingsSheet(
                 }
             }
 
+            Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ModelPickerSheet(
+    models: List<ModelOption>,
+    selected: ModelOption?,
+    onSelect: (ModelOption?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = OneCoreTokens.Radii.SheetTop,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Models", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            if (models.isEmpty()) {
+                Text(
+                    text = "Install OpenCode in Settings to load built-in free and provider models.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(models, key = { "${it.providerId}/${it.modelId}" }) { m ->
+                        val isSel = selected?.modelId == m.modelId && selected.providerId == m.providerId
+                        Surface(
+                            onClick = { onSelect(m) },
+                            shape = OneCoreTokens.Radii.Card,
+                            color = if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(m.providerId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (m.isFree) {
+                                    Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
+                                        Text(
+                                            text = "Free",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
         }
     }

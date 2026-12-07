@@ -46,6 +46,7 @@ interface AgentAdapter {
     fun runPrompt(
         prompt: String,
         manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent>
 }
@@ -56,13 +57,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     override fun runPrompt(
         prompt: String,
         manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
         val step1 = AgentStep(title = "Reading Capability Manifest", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
         emit(OrchestratorEvent.StepUpdate(step1))
 
         // Try local OpenCode engine first (supports free built-in models with zero API key)
-        val localReply = tryLocalOpenCode(prompt, bridge)
+        val localReply = tryLocalOpenCode(prompt, bridge, selectedModel)
         if (localReply != null) {
             val stepLocal = AgentStep(title = "OpenCode Local Engine", detail = "Executed via on-device opencode serve", state = TaskStepState.COMPLETED)
             emit(OrchestratorEvent.StepUpdate(stepLocal))
@@ -135,7 +137,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         )
     }.flowOn(Dispatchers.IO)
 
-    private fun tryLocalOpenCode(prompt: String, bridge: BridgeProcessManager?): String? = runCatching {
+    private fun tryLocalOpenCode(prompt: String, bridge: BridgeProcessManager?, selectedModel: ModelOption?): String? = runCatching {
         val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
             connectTimeout = 800
             readTimeout = 1000
@@ -167,7 +169,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             setRequestProperty("Content-Type", "application/json")
             bridge?.applyAuth(this)
         }
-        val body = JSONObject().put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
+        val body = JSONObject().apply {
+            put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
+            if (selectedModel != null) {
+                put("model", JSONObject().put("providerID", selectedModel.providerId).put("modelID", selectedModel.modelId))
+            }
+        }
         msgConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         if (msgConn.responseCode !in 200..299) return@runCatching null
         val resp = JSONObject(msgConn.inputStream.bufferedReader().use { it.readText() })
@@ -187,6 +194,7 @@ class AntigravityAdapter : AgentAdapter {
     override fun runPrompt(
         prompt: String,
         manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
         val step1 = AgentStep(title = "Syncing Environment Context", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
@@ -261,9 +269,10 @@ class OneCoreOrchestrator(
         agent: AgentKind,
         prompt: String,
         manifest: CapabilityManifest,
+        selectedModel: ModelOption? = null,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
-        return adapter.runPrompt(prompt, manifest, tokenProvider)
+        return adapter.runPrompt(prompt, manifest, selectedModel, tokenProvider)
     }
 }

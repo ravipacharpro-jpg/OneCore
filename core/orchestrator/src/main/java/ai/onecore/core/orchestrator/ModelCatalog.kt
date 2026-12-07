@@ -1,0 +1,68 @@
+package ai.onecore.core.orchestrator
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class ModelOption(
+    val providerId: String,
+    val modelId: String,
+    val displayName: String,
+    val isFree: Boolean = false,
+)
+
+object BridgeCatalog {
+    suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/provider").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 3000
+                readTimeout = 5000
+                bridge.applyAuth(this)
+            }
+            if (conn.responseCode !in 200..299) return@runCatching emptyList()
+            val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val allArr = root.optJSONArray("all") ?: return@runCatching emptyList()
+            val list = mutableListOf<ModelOption>()
+            for (i in 0 until allArr.length()) {
+                val prov = allArr.optJSONObject(i) ?: continue
+                val pid = prov.optString("id")
+                val modelsObj = prov.optJSONObject("models") ?: continue
+                val keys = modelsObj.keys()
+                while (keys.hasNext()) {
+                    val mid = keys.next()
+                    val m = modelsObj.optJSONObject(mid)
+                    val name = m?.optString("name")?.ifBlank { mid } ?: mid
+                    val cost = m?.optJSONObject("cost")
+                    val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
+                        (cost != null && cost.optDouble("input", 1.0) == 0.0 && cost.optDouble("output", 1.0) == 0.0)
+                    list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
+                }
+            }
+            list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun startAntigravityGoogleLogin(bridge: BridgeProcessManager): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/start-login").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4000
+                readTimeout = 8000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                bridge.applyAuth(this)
+            }
+            conn.outputStream.use { it.write("{}".toByteArray()) }
+            val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (conn.responseCode !in 200..299) error("Bridge HTTP ${conn.responseCode}: ${text.take(200)}")
+            val json = JSONObject(text)
+            val url = json.optString("url").ifBlank { json.optString("login_url") }
+            if (url.isBlank()) error("No login URL returned by Antigravity Hub")
+            url
+        }
+    }
+}
