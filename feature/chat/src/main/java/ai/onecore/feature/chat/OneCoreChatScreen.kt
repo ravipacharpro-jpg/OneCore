@@ -20,9 +20,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,7 +71,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -134,10 +139,22 @@ fun OneCoreChatScreen(
                     liveSteps.clear()
                     isRunning = true
                     scope.launch {
-                        orchestrator.dispatch(activeAgent, text, manifest).collect { event ->
+                        orchestrator.dispatch(activeAgent, text, manifest) { vault.getToken(it) }.collect { event ->
                             when (event) {
-                                is OrchestratorEvent.StepUpdate -> liveSteps.add(event.step)
+                                is OrchestratorEvent.StepUpdate -> {
+                                    val idx = liveSteps.indexOfFirst { it.id == event.step.id }
+                                    if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
+                                }
                                 is OrchestratorEvent.ContentDelta -> Unit
+                                is OrchestratorEvent.NeedsToken -> {
+                                    pendingTokenRequest = TokenRequestPayload(
+                                        requestId = "${event.provider}-${System.currentTimeMillis()}",
+                                        provider = event.provider,
+                                        accountLabel = "default",
+                                        reason = event.reason,
+                                        scopes = listOf("api"),
+                                    )
+                                }
                                 is OrchestratorEvent.Completed -> {
                                     liveSteps.clear()
                                     messages.add(event.finalMessage)
@@ -321,6 +338,8 @@ private fun OneCoreComposer(
                     onValueChange = onValueChange,
                     placeholder = { Text("Ask ${activeAgent.displayName}...") },
                     maxLines = 4,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (enabled) onSend() }),
                     shape = OneCoreTokens.Radii.Input,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -446,7 +465,12 @@ private fun EmptyWorkspaceState(
         )
         Spacer(modifier = Modifier.height(20.dp))
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             AgentKind.entries.forEach { kind ->
                 val selected = kind == activeAgent
                 Surface(
@@ -454,12 +478,18 @@ private fun EmptyWorkspaceState(
                     shape = OneCoreTokens.Radii.Card,
                     color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(kind.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                         Spacer(modifier = Modifier.height(2.dp))
-                        Text(kind.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = kind.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            minLines = 2,
+                            maxLines = 2,
+                        )
                     }
                 }
             }

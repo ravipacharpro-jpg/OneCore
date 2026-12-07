@@ -1,14 +1,19 @@
 package ai.onecore.core.orchestrator
 
 import ai.onecore.core.vault.CapabilityManifest
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
-    ANTIGRAVITY("antigravity", "Antigravity", "Cloud & local reasoning agent"),
+    ANTIGRAVITY("antigravity", "Antigravity", "Gemini & cloud reasoning"),
 }
 
 enum class TaskStepState { RUNNING, COMPLETED, FAILED }
@@ -32,40 +37,162 @@ data class ChatMessage(
 sealed interface OrchestratorEvent {
     data class StepUpdate(val step: AgentStep) : OrchestratorEvent
     data class ContentDelta(val text: String) : OrchestratorEvent
+    data class NeedsToken(val provider: String, val reason: String) : OrchestratorEvent
     data class Completed(val finalMessage: ChatMessage) : OrchestratorEvent
 }
 
 interface AgentAdapter {
     val kind: AgentKind
-    fun runPrompt(prompt: String, manifest: CapabilityManifest): Flow<OrchestratorEvent>
+    fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent>
 }
 
 class OpenCodeAdapter : AgentAdapter {
     override val kind = AgentKind.OPENCODE
 
-    override fun runPrompt(prompt: String, manifest: CapabilityManifest): Flow<OrchestratorEvent> = flow {
+    override fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = flow {
         val step1 = AgentStep(title = "Reading Capability Manifest", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
         emit(OrchestratorEvent.StepUpdate(step1))
-        delay(120)
-        val step2 = AgentStep(title = "OpenCode Session", detail = "Prepared task context for: $prompt", state = TaskStepState.COMPLETED)
+
+        val apiKey = tokenProvider("opencode")
+        if (apiKey.isNullOrBlank()) {
+            emit(OrchestratorEvent.NeedsToken("opencode", "Paste an OpenRouter / OpenAI API key to activate OpenCode"))
+            val failStep = AgentStep(title = "OpenCode API Key Missing", detail = "Connect OpenCode in Vault to send live prompts", state = TaskStepState.FAILED)
+            emit(
+                OrchestratorEvent.Completed(
+                    ChatMessage(
+                        isUser = false,
+                        agent = kind,
+                        text = "OpenCode API key is not connected yet. Tap Connect to add your OpenRouter or OpenAI key.",
+                        steps = listOf(step1, failStep),
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val endpoint = if (apiKey.startsWith("sk-or-")) {
+            "https://openrouter.ai/api/v1/chat/completions"
+        } else {
+            "https://api.openai.com/v1/chat/completions"
+        }
+        val model = if (apiKey.startsWith("sk-or-")) "openai/gpt-4o-mini" else "gpt-4o-mini"
+
+        val step2 = AgentStep(title = "Calling OpenCode ($model)", detail = endpoint, state = TaskStepState.RUNNING)
         emit(OrchestratorEvent.StepUpdate(step2))
-        val reply = "OpenCode ready. ${manifest.summaryLine()}.\nReceived: \"$prompt\""
-        emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = reply, steps = listOf(step1, step2))))
-    }
+
+        val result = runCatching {
+            val sysPrompt = "You are OpenCode inside OneCore Android app. ${manifest.summaryLine()}. Tools: ${manifest.tools.joinToString(", ")}."
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("messages", JSONArray().apply {
+                    put(JSONObject().put("role", "system").put("content", sysPrompt))
+                    put(JSONObject().put("role", "user").put("content", prompt))
+                })
+            }
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 45000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) error("HTTP $code: ${body.take(300)}")
+            val json = JSONObject(body)
+            json.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+        }
+
+        result.fold(
+            onSuccess = { reply ->
+                val doneStep = step2.copy(state = TaskStepState.COMPLETED, detail = "Response received")
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = reply, steps = listOf(step1, doneStep))))
+            },
+            onFailure = { err ->
+                val failStep = step2.copy(state = TaskStepState.FAILED, detail = err.message ?: "Request failed")
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "OpenCode error: ${err.message}", steps = listOf(step1, failStep))))
+            },
+        )
+    }.flowOn(Dispatchers.IO)
 }
 
 class AntigravityAdapter : AgentAdapter {
     override val kind = AgentKind.ANTIGRAVITY
 
-    override fun runPrompt(prompt: String, manifest: CapabilityManifest): Flow<OrchestratorEvent> = flow {
+    override fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = flow {
         val step1 = AgentStep(title = "Syncing Environment Context", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
         emit(OrchestratorEvent.StepUpdate(step1))
-        delay(120)
-        val step2 = AgentStep(title = "Antigravity Hub", detail = "Routed task with tools: ${manifest.tools.joinToString(", ")}", state = TaskStepState.COMPLETED)
+
+        val apiKey = tokenProvider("antigravity")
+        if (apiKey.isNullOrBlank()) {
+            emit(OrchestratorEvent.NeedsToken("antigravity", "Paste your Gemini API key to activate Antigravity"))
+            val failStep = AgentStep(title = "Antigravity Key Missing", detail = "Connect Antigravity in Vault to send live prompts", state = TaskStepState.FAILED)
+            emit(
+                OrchestratorEvent.Completed(
+                    ChatMessage(
+                        isUser = false,
+                        agent = kind,
+                        text = "Antigravity API key is not connected yet. Tap Connect to add your Gemini API key.",
+                        steps = listOf(step1, failStep),
+                    )
+                )
+            )
+            return@flow
+        }
+
+        val step2 = AgentStep(title = "Calling Antigravity (Gemini 2.5 Flash)", detail = "generativelanguage.googleapis.com", state = TaskStepState.RUNNING)
         emit(OrchestratorEvent.StepUpdate(step2))
-        val reply = "Antigravity ready. ${manifest.summaryLine()}.\nReceived: \"$prompt\""
-        emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = reply, steps = listOf(step1, step2))))
-    }
+
+        val result = runCatching {
+            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+            val sysText = "You are Antigravity inside OneCore Android app. ${manifest.summaryLine()}. Available tools: ${manifest.tools.joinToString(", ")}."
+            val payload = JSONObject().apply {
+                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysText))))
+                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+            }
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 15000
+                readTimeout = 45000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) error("HTTP $code: ${body.take(300)}")
+            val json = JSONObject(body)
+            json.getJSONArray("candidates").getJSONObject(0)
+                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+        }
+
+        result.fold(
+            onSuccess = { reply ->
+                val doneStep = step2.copy(state = TaskStepState.COMPLETED, detail = "Response received")
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = reply, steps = listOf(step1, doneStep))))
+            },
+            onFailure = { err ->
+                val failStep = step2.copy(state = TaskStepState.FAILED, detail = err.message ?: "Request failed")
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Antigravity error: ${err.message}", steps = listOf(step1, failStep))))
+            },
+        )
+    }.flowOn(Dispatchers.IO)
 }
 
 class OneCoreOrchestrator(
@@ -75,8 +202,13 @@ class OneCoreOrchestrator(
 
     fun availableAgents(): List<AgentKind> = registry.keys.toList()
 
-    fun dispatch(agent: AgentKind, prompt: String, manifest: CapabilityManifest): Flow<OrchestratorEvent> {
+    fun dispatch(
+        agent: AgentKind,
+        prompt: String,
+        manifest: CapabilityManifest,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
-        return adapter.runPrompt(prompt, manifest)
+        return adapter.runPrompt(prompt, manifest, tokenProvider)
     }
 }
