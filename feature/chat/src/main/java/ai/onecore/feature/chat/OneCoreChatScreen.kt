@@ -1,9 +1,14 @@
 package ai.onecore.feature.chat
 
+import ai.onecore.core.design.ModuleInstallAction
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.AgentStep
 import ai.onecore.core.orchestrator.ChatMessage
+import ai.onecore.core.orchestrator.ManagedModuleId
+import ai.onecore.core.orchestrator.ManagedModuleInfo
+import ai.onecore.core.orchestrator.ModuleInstallState
+import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
 import ai.onecore.core.orchestrator.OrchestratorEvent
 import ai.onecore.core.orchestrator.TaskStepState
@@ -92,9 +97,11 @@ import kotlinx.coroutines.launch
 @Composable
 fun OneCoreChatScreen(
     vault: VaultRepository,
+    moduleManager: ModuleManager,
     orchestrator: OneCoreOrchestrator = remember { OneCoreOrchestrator() },
 ) {
     val manifest by vault.manifest.collectAsState()
+    val moduleInfos by moduleManager.modules.collectAsState()
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
     var input by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
@@ -217,8 +224,18 @@ fun OneCoreChatScreen(
                         icon = { Icon(Icons.Rounded.Language, contentDescription = null) },
                         selected = false,
                         onClick = {
-                            scope.launch { drawerState.close() }
-                            showObscuraSheet = true
+                            if (moduleManager.isInstalled(ManagedModuleId.OBSCURA)) {
+                                scope.launch { drawerState.close() }
+                                showObscuraSheet = true
+                            } else {
+                                moduleManager.installOrUpdate(ManagedModuleId.OBSCURA)
+                            }
+                        },
+                        badge = {
+                            val info = moduleInfos.firstOrNull { it.module == ManagedModuleId.OBSCURA }
+                            if (info != null) {
+                                ModuleStateBadge(info = info) { moduleManager.installOrUpdate(ManagedModuleId.OBSCURA) }
+                            }
                         },
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
                     )
@@ -250,7 +267,6 @@ fun OneCoreChatScreen(
                         messages.clear()
                         liveSteps.clear()
                     },
-                    onOpenSettings = { showSettingsSheet = true },
                 )
             },
             bottomBar = {
@@ -298,7 +314,10 @@ fun OneCoreChatScreen(
         SettingsSheet(
             activeAgent = activeAgent,
             manifest = manifest,
+            moduleInfos = moduleInfos,
             onSelectAgent = { activeAgent = it },
+            onInstallOrUpdateModule = { moduleManager.installOrUpdate(it) },
+            onCheckUpdates = { moduleManager.checkUpdates() },
             onOpenObscura = {
                 showSettingsSheet = false
                 showObscuraSheet = true
@@ -369,7 +388,6 @@ private fun OneCoreTopBar(
     activeAgent: AgentKind,
     onOpenMenu: () -> Unit,
     onNewChat: () -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
         Column(modifier = Modifier.statusBarsPadding()) {
@@ -392,9 +410,6 @@ private fun OneCoreTopBar(
                 }
                 IconButton(onClick = onNewChat) {
                     Icon(Icons.Rounded.Add, contentDescription = "New Chat")
-                }
-                IconButton(onClick = onOpenSettings) {
-                    Icon(Icons.Rounded.Settings, contentDescription = "Settings")
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -590,12 +605,31 @@ private fun EmptyWorkspaceState(
     }
 }
 
+@Composable
+private fun ModuleStateBadge(
+    info: ManagedModuleInfo,
+    onAction: () -> Unit,
+) {
+    val state = info.state
+    ModuleInstallAction(
+        isInstalled = state is ModuleInstallState.Installed,
+        isDownloading = state is ModuleInstallState.Downloading,
+        downloadProgress = (state as? ModuleInstallState.Downloading)?.progress ?: 0f,
+        isInstalling = state is ModuleInstallState.Installing,
+        updateAvailable = (state as? ModuleInstallState.Installed)?.updateVersion != null,
+        onInstallOrUpdate = onAction,
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsSheet(
     activeAgent: AgentKind,
     manifest: CapabilityManifest,
+    moduleInfos: List<ManagedModuleInfo>,
     onSelectAgent: (AgentKind) -> Unit,
+    onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
+    onCheckUpdates: () -> Unit,
     onOpenObscura: () -> Unit,
     onRequestToken: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -614,32 +648,57 @@ private fun SettingsSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-
-            Text("Active Agent", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                AgentKind.entries.forEach { kind ->
-                    val selected = kind == activeAgent
-                    Surface(
-                        onClick = { onSelectAgent(kind) },
-                        shape = OneCoreTokens.Radii.Card,
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(kind.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            if (selected) {
-                                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            }
+                Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Surface(
+                    onClick = onCheckUpdates,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = "Check Updates",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+
+            Text("Modules & Agents", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            moduleInfos.forEach { info ->
+                val verText = when (val s = info.state) {
+                    is ModuleInstallState.Installed -> if (s.updateVersion != null) "${s.version} -> ${s.updateVersion}" else s.version
+                    is ModuleInstallState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%"
+                    is ModuleInstallState.Installing -> "Installing..."
+                    is ModuleInstallState.Failed -> s.reason
+                    ModuleInstallState.NotInstalled -> info.module.subtitle
+                }
+                Surface(
+                    onClick = {
+                        if (info.module == ManagedModuleId.OBSCURA && info.state is ModuleInstallState.Installed) {
+                            onOpenObscura()
+                        } else if (info.module == ManagedModuleId.OPENCODE) {
+                            onSelectAgent(AgentKind.OPENCODE)
+                        } else if (info.module == ManagedModuleId.ANTIGRAVITY) {
+                            onSelectAgent(AgentKind.ANTIGRAVITY)
                         }
+                    },
+                    shape = OneCoreTokens.Radii.Card,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(info.module.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
                     }
                 }
             }
@@ -674,27 +733,6 @@ private fun SettingsSheet(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Surface(
-                onClick = onOpenObscura,
-                shape = OneCoreTokens.Radii.Card,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Column {
-                            Text("Obscura Agent Browser", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            Text("SSRF-guarded headless inspection", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
             Spacer(modifier = Modifier.height(6.dp))
         }
     }
