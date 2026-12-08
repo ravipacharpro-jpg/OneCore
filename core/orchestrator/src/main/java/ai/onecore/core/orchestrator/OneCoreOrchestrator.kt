@@ -292,6 +292,16 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     private fun extractMsgId(msg: JSONObject, fallback: String = ""): String =
         msg.optString("id").ifBlank { msg.optJSONObject("info")?.optString("id").orEmpty() }.ifBlank { fallback }
 
+    private fun parseMessageArray(raw: String): JSONArray? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.startsWith("[")) {
+            runCatching { JSONArray(trimmed) }.getOrNull()
+        } else {
+            runCatching { JSONObject(trimmed).optJSONArray("data") }.getOrNull()
+        }
+    }
+
     private suspend fun runLocalOpenCode(
         prompt: String,
         bridge: BridgeProcessManager,
@@ -331,14 +341,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val priorMsgIds = HashSet<String>()
         if (!existingSessionId.isNullOrBlank()) {
             runCatching {
-                val snapConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=30&order=desc").openConnection() as HttpURLConnection).apply {
+                val snapConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?antigem_preview=1").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3000
                     readTimeout = 5000
                     bridge.applyAuth(this)
                 }
                 if (snapConn.responseCode in 200..299) {
-                    val snapArr = JSONObject(snapConn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("data")
+                    val snapArr = parseMessageArray(snapConn.inputStream.bufferedReader().use { it.readText() })
                     if (snapArr != null) {
                         for (k in 0 until snapArr.length()) {
                             val obj = snapArr.optJSONObject(k) ?: continue
@@ -361,49 +371,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             }
             val modelBody = JSONObject().put(
                 "model",
-                JSONObject().put("providerID", selectedModel.providerId).put("id", selectedModel.modelId),
+                JSONObject().put("providerID", selectedModel.providerId).put("modelID", selectedModel.modelId),
             )
             modelConn.outputStream.use { it.write(modelBody.toString().toByteArray(Charsets.UTF_8)) }
             runCatching { modelConn.responseCode }
         }
-
-        var promptPosted = false
-        var lastPostErr: Throwable? = null
-        for (attempt in 0..2) {
-            val res = runCatching {
-                val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 5000
-                    readTimeout = 0
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    bridge.applyAuth(this)
-                }
-                val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
-                val safePrompt = if (agentMode == "plan") {
-                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files or run mutating commands.]\n\n$trimmedPrompt"
-                } else {
-                    trimmedPrompt
-                }
-                val body = JSONObject().put("text", safePrompt).apply {
-                    put("agent", agentMode)
-                    if (reasoningLevel != "Auto") {
-                        put("variant", reasoningLevel.lowercase())
-                        put("reasoningEffort", reasoningLevel.lowercase())
-                    }
-                }
-                promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = promptConn.responseCode
-                if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
-            }
-            if (res.isSuccess) {
-                promptPosted = true
-                break
-            }
-            lastPostErr = res.exceptionOrNull()
-            if (attempt < 2) delay(1000L * (attempt + 1))
-        }
-        if (!promptPosted) throw (lastPostErr ?: IllegalStateException("Failed to reach OpenCode"))
 
         var lastRetryErr: String? = null
         var lastStreamed = ""
@@ -413,6 +385,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
         val sseIdle = AtomicBoolean(false)
         val sseError = AtomicReference<String?>(null)
+        val sseText = AtomicReference<String?>(null)
         val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
         coroutineScope {
@@ -472,7 +445,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                     sseIdle.set(false)
                                     wakeChannel.trySend(Unit)
                                 }
-                                "session.tool.called", "session.text.ended", "message.part.updated", "message.updated" -> {
+                                "session.text.ended" -> {
+                                    val endedTxt = d.optString("text").trim()
+                                    if (endedTxt.isNotBlank()) sseText.set(endedTxt)
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "session.tool.called", "message.part.updated", "message.updated" -> {
                                     wakeChannel.trySend(Unit)
                                 }
                             }
@@ -481,6 +459,66 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 }
             }
             try {
+                var promptPosted = false
+                var lastPostErr: Throwable? = null
+                val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
+                val safePrompt = if (agentMode == "plan") {
+                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files or run mutating commands.]\n\n$trimmedPrompt"
+                } else {
+                    trimmedPrompt
+                }
+                val v2Body = JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", safePrompt)))
+                    put("agent", agentMode)
+                    if (selectedModel != null) {
+                        put(
+                            "model",
+                            JSONObject()
+                                .put("providerID", selectedModel.providerId)
+                                .put("modelID", selectedModel.modelId),
+                        )
+                    }
+                    if (reasoningLevel != "Auto") {
+                        put("variant", reasoningLevel.lowercase())
+                    }
+                }
+                for (attempt in 0..2) {
+                    val res = runCatching {
+                        val asyncConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt_async").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 5000
+                            readTimeout = 12000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                            bridge.applyAuth(this)
+                        }
+                        asyncConn.outputStream.use { it.write(v2Body.toString().toByteArray(Charsets.UTF_8)) }
+                        val asyncCode = asyncConn.responseCode
+                        if (asyncCode == 404) {
+                            val fallbackConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 5000
+                                readTimeout = 0
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/json")
+                                bridge.applyAuth(this)
+                            }
+                            fallbackConn.outputStream.use { it.write(v2Body.toString().toByteArray(Charsets.UTF_8)) }
+                            val code = fallbackConn.responseCode
+                            if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
+                        } else if (asyncCode !in 200..299) {
+                            error("OpenCode rejected prompt (HTTP $asyncCode)")
+                        }
+                    }
+                    if (res.isSuccess) {
+                        promptPosted = true
+                        break
+                    }
+                    lastPostErr = res.exceptionOrNull()
+                    if (attempt < 2) delay(1000L * (attempt + 1))
+                }
+                if (!promptPosted) throw (lastPostErr ?: IllegalStateException("Failed to reach OpenCode"))
+
                 while (silentPolls < 3600) {
                     val rt = Runtime.getRuntime()
                     val usedPct = (rt.totalMemory() - rt.freeMemory()).toFloat() / rt.maxMemory().coerceAtLeast(1L).toFloat()
@@ -490,7 +528,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         else -> 200L
                     }
                     withTimeoutOrNull(pollDelayMs) { wakeChannel.receive() }
-                    val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=30&order=desc").openConnection() as HttpURLConnection).apply {
+                    val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?antigem_preview=1").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 3000
                         readTimeout = 6000
@@ -500,8 +538,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         silentPolls++
                         continue
                     }
-                    val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
-                    val arr = listJson.optJSONArray("data")
+                    val arr = parseMessageArray(listConn.inputStream.bufferedReader().use { it.readText() })
                     if (arr == null) {
                         silentPolls++
                         continue
@@ -523,7 +560,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     var latestCompletedAt = 0L
                     var hasLatestAssistant = false
                     val allToolSteps = mutableListOf<AgentStep>()
-                    for (i in (arr.length() - 1) downTo 0) {
+                    for (i in 0 until arr.length()) {
                         val msg = arr.optJSONObject(i) ?: continue
                         val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
                         if (roleOrType != "assistant") continue
@@ -542,6 +579,15 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             ?: (msg.optJSONObject("info")?.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
                         val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                         val textBuf = StringBuilder()
+                        var hasTextInMsg = false
+                        for (j in 0 until parts.length()) {
+                            val p = parts.optJSONObject(j) ?: continue
+                            val pType = p.optString("type").lowercase()
+                            if (!pType.contains("tool") && !p.has("tool") && !p.has("toolName") && pType != "reasoning") {
+                                val t = p.optString("text").ifBlank { p.optString("content") }
+                                if (t.isNotBlank()) hasTextInMsg = true
+                            }
+                        }
                         for (j in 0 until parts.length()) {
                             val p = parts.optJSONObject(j) ?: continue
                             val pType = p.optString("type").lowercase()
@@ -591,7 +637,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                 val rText = p.optString("text").ifBlank { p.optString("content") }.trim()
                                 if (rText.isNotBlank()) {
                                     val stepId = "${msgId}_reason_$j"
-                                    val rState = if (completedAt > 0L) TaskStepState.COMPLETED else TaskStepState.RUNNING
+                                    val rState = if (completedAt > 0L || hasTextInMsg || sessionIdle) TaskStepState.COMPLETED else TaskStepState.RUNNING
                                     val step = AgentStep(
                                         id = stepId,
                                         title = "Thinking",
@@ -615,12 +661,13 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         if (t.isNotBlank()) turnTextBlocks.add(t)
                     }
                     val combinedText = turnTextBlocks.joinToString("\n\n").trim()
+                        .ifBlank { sseText.get().orEmpty().trim() }
                     val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
                     val sseErrStr = sseError.get()
                     if (sseErrStr != null && combinedText.isBlank() && !anyRunningTool) {
                         error(sseErrStr)
                     }
-                    if (hasLatestAssistant && combinedText.isNotBlank()) {
+                    if ((hasLatestAssistant || sseText.get() != null) && combinedText.isNotBlank()) {
                         if (combinedText != lastStreamed) {
                             lastStreamed = combinedText
                             stablePolls = 0
@@ -639,7 +686,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                 toolSteps = allToolSteps,
                             )
                         }
-                    } else if (sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 6)) {
+                    } else if (sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 4)) {
                         val errMsg = sseError.get() ?: lastRetryErr
                         if (!errMsg.isNullOrBlank()) error(errMsg)
                         return@coroutineScope LocalOpenCodeOutcome(

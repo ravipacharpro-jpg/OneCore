@@ -616,10 +616,7 @@ fun OneCoreChatScreen(
         }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (isRunning && !alreadyAddedToChat) {
-            messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
             queuedPrompts.add(Triple(promptToAgent, displayPrompt, userImagePath))
-            val sid = currentSessionId
-            scope.launch { resolvedHistoryRepo.saveSession(sid, activeAgent, messages.toList()) }
             return
         }
         val editIdx = editingIndex
@@ -690,7 +687,7 @@ fun OneCoreChatScreen(
                 activeRemoteSessionId = null
                 if (queuedPrompts.isNotEmpty()) {
                     val next = queuedPrompts.removeAt(0)
-                    dispatchPrompt(next.first, next.second, next.third, bypassLimitedCheck = true, alreadyAddedToChat = true)
+                    dispatchPrompt(next.first, next.second, next.third, bypassLimitedCheck = true, alreadyAddedToChat = false)
                 }
             }
         }
@@ -991,11 +988,11 @@ fun OneCoreChatScreen(
                                 val ackText = when {
                                     messages.lastOrNull { it.isUser }?.imagePath != null ||
                                         lastUserPrompt.contains("image") || lastUserPrompt.contains("photo") || lastUserPrompt.contains("edit") ->
-                                        "Got it — reviewing your image and working on it now. One moment..."
+                                        "Analyzing image..."
                                     listOf("code", "python", "bot", "script", "app", "build", "fix", "function", "html", "kotlin").any { lastUserPrompt.contains(it) } ->
-                                        "Got it — I'm writing the code for you now. Give me a moment..."
+                                        "Working on code..."
                                     else ->
-                                        "On it — working on your request now, just a moment..."
+                                        "Thinking..."
                                 }
                                 var elapsedSec by remember { mutableStateOf(0) }
                                 LaunchedEffect(Unit) {
@@ -1032,6 +1029,55 @@ fun OneCoreChatScreen(
                                                     text = stageStatus,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if (queuedPrompts.isNotEmpty()) {
+                            items(queuedPrompts.size, key = { idx -> "queued-$idx-${queuedPrompts[idx].second.hashCode()}" }) { qIdx ->
+                                val (_, qDisplay, _) = queuedPrompts[qIdx]
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    Surface(
+                                        shape = OneCoreTokens.Radii.BubbleUser,
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.widthIn(max = 280.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f, fill = false)) {
+                                                Text(
+                                                    text = "Queued",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.Medium,
+                                                )
+                                                Text(
+                                                    text = qDisplay,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { if (qIdx in queuedPrompts.indices) queuedPrompts.removeAt(qIdx) },
+                                                modifier = Modifier.size(24.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Close,
+                                                    contentDescription = "Remove queued message",
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
                                         }
