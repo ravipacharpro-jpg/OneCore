@@ -1878,7 +1878,7 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
                                 }
                                 TaskStepState.FAILED -> {
                                     Icon(
-                                        Icons.Rounded.ErrorOutline,
+                                        Icons.Rounded.Close,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.padding(top = 2.dp).size(14.dp),
