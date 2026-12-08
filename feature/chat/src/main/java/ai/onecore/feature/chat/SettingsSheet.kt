@@ -639,7 +639,7 @@ fun SettingsSheet(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            Button(
+                            androidx.compose.material3.Button(
                                 onClick = {
                                     val clean = customProvider.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
                                     if (clean.isNotBlank()) {
