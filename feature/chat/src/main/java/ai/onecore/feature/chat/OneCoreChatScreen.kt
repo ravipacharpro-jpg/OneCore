@@ -27,6 +27,7 @@ import ai.onecore.feature.browser.ObscuraBrowserSheet
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -36,6 +37,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
@@ -48,6 +50,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -88,7 +92,9 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
@@ -101,10 +107,13 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -133,11 +142,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -193,6 +205,7 @@ fun OneCoreChatScreen(
     var isRunning by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var displayedStreamText by remember { mutableStateOf("") }
+    var imageGenProgress by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var activeRunJob by remember { mutableStateOf<Job?>(null) }
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
@@ -246,10 +259,8 @@ fun OneCoreChatScreen(
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+    fun importSelectedUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         scope.launch(Dispatchers.IO) {
             val uploadDir = File(bridge.workspaceDir, "uploads").apply { mkdirs() }
             uris.forEach { uri ->
@@ -276,6 +287,14 @@ fun OneCoreChatScreen(
             }
         }
     }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris -> importSelectedUris(uris) }
+
+    val galleryPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris -> importSelectedUris(uris) }
 
     var isVoiceListening by remember { mutableStateOf(false) }
     var voiceRms by remember { mutableFloatStateOf(0f) }
@@ -535,6 +554,9 @@ fun OneCoreChatScreen(
                     is OrchestratorEvent.ContentDelta -> {
                         streamingText = event.text
                     }
+                    is OrchestratorEvent.ImageProgress -> {
+                        imageGenProgress = event.percent to event.status
+                    }
                     is OrchestratorEvent.NeedsToken -> {
                         pendingTokenRequest = TokenRequestPayload(
                             requestId = "${event.provider}-${System.currentTimeMillis()}",
@@ -547,6 +569,7 @@ fun OneCoreChatScreen(
                     is OrchestratorEvent.Completed -> {
                         liveSteps.clear()
                         streamingText = ""
+                        imageGenProgress = null
                         activeRemoteSessionId = null
                         messages.add(event.finalMessage)
                         resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
@@ -768,7 +791,12 @@ fun OneCoreChatScreen(
                     enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
                     activeAgent = activeAgent,
                     focusRequester = composerFocus,
-                    onAttachClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onAttachGallery = {
+                        galleryPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                        )
+                    },
+                    onAttachFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
                     onRemoveAttachment = { path -> attachedFiles.removeAll { it.localPath == path } },
                     onMicClick = ::launchVoiceInput,
                     onCancelEdit = {
@@ -790,7 +818,11 @@ fun OneCoreChatScreen(
                     EmptyWorkspaceState(
                         showSetupBanner = !coreReady,
                         onOpenSetup = { showSetupSheet = true },
-                        onAttachMedia = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        onAttachMedia = {
+                            galleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
                         onQuickPrompt = { prompt ->
                             input = TextFieldValue("")
                             dispatchPrompt(prompt)
@@ -854,7 +886,12 @@ fun OneCoreChatScreen(
                                 )
                             }
                         }
-                        if (liveSteps.isNotEmpty()) {
+                        if (imageGenProgress != null) {
+                            item(key = "image-gen-card") {
+                                val (pct, statusText) = imageGenProgress!!
+                                ImageGenerationProgressCard(percent = pct, status = statusText)
+                            }
+                        } else if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
                             }
@@ -1115,7 +1152,8 @@ private fun OneCoreComposer(
     enabled: Boolean,
     activeAgent: AgentKind,
     focusRequester: FocusRequester,
-    onAttachClick: () -> Unit,
+    onAttachGallery: () -> Unit,
+    onAttachFiles: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
     onMicClick: () -> Unit,
     onCancelEdit: () -> Unit,
@@ -1186,6 +1224,7 @@ private fun OneCoreComposer(
                     }
                 }
             }
+            var showAttachMenu by remember { mutableStateOf(false) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1193,16 +1232,38 @@ private fun OneCoreComposer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                IconButton(
-                    onClick = onAttachClick,
-                    enabled = !isRunning,
-                    modifier = Modifier.size(40.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.AttachFile,
-                        contentDescription = "Attach image, video, or file",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.AttachFile,
+                            contentDescription = "Attach Gallery or Files",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAttachMenu,
+                        onDismissRequest = { showAttachMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Gallery (Photos & Videos)") },
+                            leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null) },
+                            onClick = {
+                                showAttachMenu = false
+                                onAttachGallery()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Files & Documents") },
+                            leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
+                            onClick = {
+                                showAttachMenu = false
+                                onAttachFiles()
+                            },
+                        )
+                    }
                 }
                 OutlinedTextField(
                     value = value,
@@ -1321,6 +1382,28 @@ private fun MessageBubble(
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            } else if (!msg.imagePath.isNullOrBlank()) {
+                val bmp = remember(msg.imagePath) {
+                    runCatching { BitmapFactory.decodeFile(msg.imagePath)?.asImageBitmap() }.getOrNull()
+                }
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = msg.text,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .clip(OneCoreTokens.Radii.Card),
+                        )
+                    }
+                    Text(
+                        text = msg.text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             } else {
                 OneCoreMarkdownText(
                     markdown = msg.text,
@@ -1391,6 +1474,62 @@ private fun MessageBubble(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ImageGenerationProgressCard(percent: Int, status: String) {
+    val infiniteTransition = rememberInfiniteTransition(label = "img_shimmer")
+    val shimmerAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "shimmer_alpha",
+    )
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = shimmerAlpha)),
+        modifier = Modifier.widthIn(max = 300.dp).fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(OneCoreTokens.Radii.Card)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.14f * shimmerAlpha),
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f * shimmerAlpha),
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.18f * shimmerAlpha),
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "$percent%",
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            LinearProgressIndicator(
+                progress = { (percent / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(OneCoreTokens.Radii.Pill),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surface,
+            )
         }
     }
 }

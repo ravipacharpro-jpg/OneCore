@@ -31,6 +31,7 @@ data class ChatMessage(
     val isUser: Boolean,
     val agent: AgentKind,
     val text: String,
+    val imagePath: String? = null,
     val steps: List<AgentStep> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
 )
@@ -39,6 +40,7 @@ sealed interface OrchestratorEvent {
     data class SessionStarted(val sessionId: String) : OrchestratorEvent
     data class StepUpdate(val step: AgentStep) : OrchestratorEvent
     data class ContentDelta(val text: String) : OrchestratorEvent
+    data class ImageProgress(val percent: Int, val status: String) : OrchestratorEvent
     data class NeedsToken(val provider: String, val reason: String) : OrchestratorEvent
     data class Completed(val finalMessage: ChatMessage) : OrchestratorEvent
 }
@@ -64,6 +66,57 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         reasoningLevel: String,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
+        if (bridge != null && isImageGenerationPrompt(prompt)) {
+            emit(OrchestratorEvent.ImageProgress(8, "Preparing prompt..."))
+            delay(180)
+            emit(OrchestratorEvent.ImageProgress(24, "Rendering diffusion layers..."))
+            val cleanPrompt = prompt
+                .removePrefix("/image")
+                .removePrefix("/img")
+                .trim()
+                .ifBlank { prompt }
+            val imgResult = runCatching {
+                val encoded = java.net.URLEncoder.encode(cleanPrompt, "UTF-8")
+                val url = "https://image.pollinations.ai/prompt/$encoded?width=768&height=768&nologo=true"
+                val outDir = File(bridge.workspaceDir, "generated").apply { mkdirs() }
+                val outFile = File(outDir, "onecore_img_${System.currentTimeMillis()}.jpg")
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 45000
+                    instanceFollowRedirects = true
+                    setRequestProperty("User-Agent", "OneCore-Android")
+                }
+                emit(OrchestratorEvent.ImageProgress(48, "Generating image..."))
+                if (conn.responseCode !in 200..299) error("Image server HTTP ${conn.responseCode}")
+                val total = conn.contentLengthLong.coerceAtLeast(120_000L)
+                var readBytes = 0L
+                val buf = ByteArray(16 * 1024)
+                conn.inputStream.use { input ->
+                    outFile.outputStream().use { output ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            readBytes += n
+                            val pct = (50 + (readBytes.toFloat() / total.toFloat()) * 48f).toInt().coerceIn(50, 98)
+                            emit(OrchestratorEvent.ImageProgress(pct, "Refining details..."))
+                        }
+                    }
+                }
+                emit(OrchestratorEvent.ImageProgress(100, "Complete"))
+                outFile.absolutePath
+            }
+            imgResult.fold(
+                onSuccess = { path ->
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = cleanPrompt, imagePath = path)))
+                },
+                onFailure = { err ->
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Image generation failed: ${err.message}")))
+                },
+            )
+            return@flow
+        }
+
         // Try local OpenCode engine first (supports free built-in models with zero API key)
         if (bridge != null && isOpenCodeInstalled(bridge)) {
             if (!bridge.awaitReady(15000L)) {
@@ -158,6 +211,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             },
         )
     }.flowOn(Dispatchers.IO)
+
+    private fun isImageGenerationPrompt(prompt: String): Boolean {
+        val lower = prompt.trim().lowercase()
+        if (lower.startsWith("/image") || lower.startsWith("/img")) return true
+        val verbs = listOf("generate ", "create ", "draw ", "make ", "bnao ", "banao ")
+        val nouns = listOf("image", "photo", "picture", "wallpaper", "illustration", "art", "logo")
+        return verbs.any { lower.contains(it) } && nouns.any { lower.contains(it) }
+    }
 
     private data class LocalOpenCodeOutcome(val text: String, val toolSteps: List<AgentStep>)
 
