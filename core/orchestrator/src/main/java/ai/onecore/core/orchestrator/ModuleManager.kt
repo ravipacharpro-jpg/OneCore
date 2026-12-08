@@ -1,6 +1,7 @@
 package ai.onecore.core.orchestrator
 
 import android.content.Context
+import android.system.Os
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -14,6 +15,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.ZipFile
 
 enum class ManagedModuleId(
     val id: String,
@@ -21,6 +23,7 @@ enum class ManagedModuleId(
     val subtitle: String,
     val githubRepo: String?,
 ) {
+    LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", "termux/termux-packages"),
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent", "anomalyco/opencode"),
     ANTIGRAVITY("antigravity", "Antigravity", "Gemini & cloud reasoning", null),
     OBSCURA("obscura", "Obscura Browser", "Headless Rust agent browser", "h4ckf0r0day/obscura"),
@@ -53,10 +56,13 @@ class ModuleManager(
     private fun loadInitialStates(): List<ManagedModuleInfo> = ManagedModuleId.entries.map { mod ->
         val installedVer = prefs.getString("ver_${mod.id}", null)
         val pendingUpdate = prefs.getString("upd_${mod.id}", null)
-        val binaryPresent = if (mod == ManagedModuleId.OPENCODE) {
-            File(bridge.homeDir, ".opencode/bin/opencode").exists()
-        } else {
-            true
+        val binaryPresent = when (mod) {
+            ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
+            ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
+            ManagedModuleId.ANTIGRAVITY ->
+                File(bridge.homeDir, ".local/bin/agy").exists() ||
+                    File(bridge.homeDir, ".antigravity/bin/agy").exists()
+            ManagedModuleId.OBSCURA -> true
         }
         val state = if (!installedVer.isNullOrBlank() && binaryPresent) {
             ModuleInstallState.Installed(installedVer, pendingUpdate)
@@ -82,18 +88,50 @@ class ModuleManager(
         scope.launch {
             setState(mod, ModuleInstallState.Downloading(0.05f))
 
+            if (mod == ManagedModuleId.LINUX_ENV) {
+                val ok = installLinuxEnv()
+                if (!ok) {
+                    setState(mod, ModuleInstallState.Failed("Linux environment setup failed. Tap to retry."))
+                }
+                return@launch
+            }
+
             if (mod == ManagedModuleId.OPENCODE) {
                 if (!bridge.awaitReady()) {
                     setState(mod, ModuleInstallState.Failed("Bridge not ready. Tap to retry."))
                     return@launch
                 }
-                if (tryBridgeInstall("/api/opencode/cli/install", "/api/opencode/cli/job")) {
+                if (tryBridgeInstall(mod, "/api/opencode/cli/install", "/api/opencode/cli/job")) {
                     setState(mod, ModuleInstallState.Installing)
                     delay(500)
                     prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
                     setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
                 } else {
                     setState(mod, ModuleInstallState.Failed("OpenCode install failed. Tap to retry."))
+                }
+                return@launch
+            }
+
+            if (mod == ManagedModuleId.ANTIGRAVITY) {
+                val hasEnv = File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
+                if (!hasEnv) {
+                    setState(mod, ModuleInstallState.Downloading(0.08f))
+                    if (!installLinuxEnv()) {
+                        setState(mod, ModuleInstallState.Failed("Linux environment required. Tap to retry."))
+                        return@launch
+                    }
+                }
+                if (!bridge.awaitReady()) {
+                    setState(mod, ModuleInstallState.Failed("Bridge not ready. Tap to retry."))
+                    return@launch
+                }
+                if (tryBridgeInstall(mod, "/api/agy/cli/install", "/api/agy/cli")) {
+                    setState(mod, ModuleInstallState.Installing)
+                    delay(500)
+                    prefs.edit().putString("ver_${mod.id}", "agy-cli").remove("upd_${mod.id}").apply()
+                    setState(mod, ModuleInstallState.Installed(version = "agy-cli", updateVersion = null))
+                } else {
+                    setState(mod, ModuleInstallState.Failed("Antigravity CLI install failed. Tap to retry."))
                 }
                 return@launch
             }
@@ -205,7 +243,117 @@ class ModuleManager(
         true
     }.getOrDefault(false)
 
-    private suspend fun tryBridgeInstall(startPath: String, pollPath: String): Boolean {
+    private fun installLinuxEnv(): Boolean {
+        setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Downloading(0.05f))
+        val candidateUrls = resolveBootstrapUrls()
+        val tmpZip = File(context.cacheDir, "onecore-bootstrap-aarch64.zip")
+        var downloaded = false
+        for (url in candidateUrls) {
+            val ok = downloadWithProgress(url, tmpZip) { p ->
+                setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Downloading(p))
+            }
+            if (ok && tmpZip.length() > 5L * 1024 * 1024) {
+                downloaded = true
+                break
+            }
+            tmpZip.delete()
+        }
+        if (!downloaded) {
+            setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Failed("Bootstrap download failed."))
+            return false
+        }
+
+        setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Installing)
+        val extracted = runCatching {
+            val symlinks = mutableListOf<Pair<String, String>>()
+            ZipFile(tmpZip).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (entry.name == "SYMLINKS.txt" || entry.name.endsWith("/SYMLINKS.txt")) {
+                        zip.getInputStream(entry).bufferedReader().useLines { lines ->
+                            lines.forEach { line ->
+                                val parts = line.trim().split("←")
+                                if (parts.size == 2) symlinks.add(parts[0].trim() to parts[1].trim())
+                            }
+                        }
+                        continue
+                    }
+                    val rel = entry.name.removePrefix("./").removePrefix("/")
+                    if (rel.isEmpty() || rel.contains("..")) continue
+                    val out = File(bridge.prefixDir, rel)
+                    if (!out.canonicalPath.startsWith(bridge.prefixDir.canonicalPath)) continue
+                    if (entry.isDirectory) {
+                        out.mkdirs()
+                    } else {
+                        out.parentFile?.mkdirs()
+                        zip.getInputStream(entry).use { input ->
+                            out.outputStream().use { input.copyTo(it) }
+                        }
+                        if (rel.startsWith("bin/") || rel.startsWith("libexec/") || rel.startsWith("lib/apt/methods/")) {
+                            out.setExecutable(true, false)
+                        }
+                    }
+                }
+            }
+            for ((target, linkRel) in symlinks) {
+                val rel = linkRel.removePrefix("./").removePrefix("/")
+                if (rel.isEmpty() || rel.contains("..")) continue
+                val linkFile = File(bridge.prefixDir, rel)
+                if (!linkFile.canonicalPath.startsWith(bridge.prefixDir.canonicalPath)) continue
+                linkFile.parentFile?.mkdirs()
+                if (linkFile.exists()) linkFile.delete()
+                runCatching { Os.symlink(target, linkFile.absolutePath) }
+            }
+            true
+        }.getOrDefault(false)
+        tmpZip.delete()
+
+        return if (extracted && File(bridge.prefixDir, "bin/bash").exists()) {
+            prefs.edit().putString("ver_${ManagedModuleId.LINUX_ENV.id}", "termux-bootstrap").apply()
+            setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Installed(version = "termux-bootstrap"))
+            true
+        } else {
+            setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Failed("Bootstrap extraction failed."))
+            false
+        }
+    }
+
+    private fun resolveBootstrapUrls(): List<String> {
+        val urls = mutableListOf<String>()
+        runCatching {
+            val conn = (URL("https://api.github.com/repos/termux/termux-packages/releases/latest").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "OneCore-Android")
+            }
+            if (conn.responseCode in 200..299) {
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.getJSONObject(i)
+                        if (a.optString("name") == "bootstrap-aarch64.zip") {
+                            val u = a.optString("browser_download_url")
+                            if (u.isNotBlank()) urls.add(u)
+                        }
+                    }
+                }
+            }
+        }
+        listOf(
+            "bootstrap-2026.08.30-r1+apt.android-7",
+            "bootstrap-2026.08.23-r1+apt.android-7",
+            "bootstrap-2026.08.16-r1+apt.android-7",
+        ).forEach { tag ->
+            val enc = tag.replace("+", "%2B")
+            urls.add("https://github.com/termux/termux-packages/releases/download/$enc/bootstrap-aarch64.zip")
+        }
+        return urls
+    }
+
+    private suspend fun tryBridgeInstall(mod: ManagedModuleId, startPath: String, pollPath: String): Boolean {
         val started = runCatching {
             val conn = (URL("${BridgeProcessManager.BASE_URL}$startPath").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -234,7 +382,7 @@ class ModuleManager(
             val running = job.optBoolean("running", false)
             if (running) {
                 prog = (prog + 0.04f).coerceAtMost(0.92f)
-                setState(ManagedModuleId.OPENCODE, ModuleInstallState.Downloading(prog))
+                setState(mod, ModuleInstallState.Downloading(prog))
             } else {
                 val exit = if (job.isNull("exit_code")) -1 else job.optInt("exit_code", -1)
                 return exit == 0

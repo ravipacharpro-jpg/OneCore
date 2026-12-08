@@ -15,11 +15,12 @@ data class ModelOption(
 
 object BridgeCatalog {
     suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
+        if (!bridge.awaitReady(8000L)) return@withContext emptyList()
         runCatching {
             val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/model").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 4000
-                readTimeout = 15000
+                connectTimeout = 5000
+                readTimeout = 35000
                 bridge.applyAuth(this)
             }
             if (conn.responseCode !in 200..299) return@runCatching emptyList()

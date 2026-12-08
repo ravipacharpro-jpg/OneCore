@@ -1,11 +1,13 @@
 package ai.onecore.feature.chat
 
 import ai.onecore.core.design.ModuleInstallAction
+import ai.onecore.core.design.OneCoreMarkdownText
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.AgentStep
 import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
+import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
@@ -48,19 +50,24 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -72,6 +79,7 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -96,6 +104,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 
@@ -105,14 +114,18 @@ fun OneCoreChatScreen(
     vault: VaultRepository,
     bridge: BridgeProcessManager,
     moduleManager: ModuleManager,
+    historyRepo: ChatHistoryRepository = remember(bridge) { ChatHistoryRepository(bridge.homeDir) },
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val manifest by vault.manifest.collectAsState()
     val moduleInfos by moduleManager.modules.collectAsState()
+    val savedSessions by historyRepo.sessions.collectAsState()
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
     var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
     var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
+    var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var currentSessionId by remember { mutableStateOf(historyRepo.newSessionId()) }
     var input by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
@@ -135,6 +148,20 @@ fun OneCoreChatScreen(
         }
     }
 
+    fun loadModels() {
+        modelsLoading = true
+        scope.launch {
+            availableModels = BridgeCatalog.fetchOpenCodeModels(bridge)
+            modelsLoading = false
+        }
+    }
+
+    fun startNewChat() {
+        messages.clear()
+        liveSteps.clear()
+        currentSessionId = historyRepo.newSessionId()
+    }
+
     fun sendCurrentMessage() {
         val text = input.trim()
         if (text.isEmpty() || isRunning) return
@@ -143,7 +170,9 @@ fun OneCoreChatScreen(
         messages.add(ChatMessage(isUser = true, agent = activeAgent, text = text))
         liveSteps.clear()
         isRunning = true
+        val sessionIdForRun = currentSessionId
         scope.launch {
+            historyRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
             orchestrator.dispatch(activeAgent, text, manifest, selectedModel) { vault.getToken(it) }.collect { event ->
                 when (event) {
                     is OrchestratorEvent.StepUpdate -> {
@@ -163,6 +192,7 @@ fun OneCoreChatScreen(
                     is OrchestratorEvent.Completed -> {
                         liveSteps.clear()
                         messages.add(event.finalMessage)
+                        historyRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
                         isRunning = false
                     }
                 }
@@ -199,59 +229,110 @@ fun OneCoreChatScreen(
                         icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                         selected = false,
                         onClick = {
-                            messages.clear()
-                            liveSteps.clear()
+                            startNewChat()
                             scope.launch { drawerState.close() }
                         },
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
                     )
 
-                    Text(
-                        text = "Agents",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    AgentKind.entries.forEach { kind ->
-                        NavigationDrawerItem(
-                            label = { Text(kind.displayName) },
-                            icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
-                            selected = kind == activeAgent,
-                            onClick = {
-                                activeAgent = kind
-                                scope.launch { drawerState.close() }
-                            },
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "Agents",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
+                        AgentKind.entries.forEach { kind ->
+                            NavigationDrawerItem(
+                                label = { Text(kind.displayName) },
+                                icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
+                                selected = kind == activeAgent,
+                                onClick = {
+                                    activeAgent = kind
+                                    scope.launch { drawerState.close() }
+                                },
+                            )
+                        }
+
+                        Text(
+                            text = "Tools",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("Obscura Browser") },
+                            icon = { Icon(Icons.Rounded.Language, contentDescription = null) },
+                            selected = false,
+                            onClick = {
+                                if (moduleManager.isInstalled(ManagedModuleId.OBSCURA)) {
+                                    scope.launch { drawerState.close() }
+                                    showObscuraSheet = true
+                                } else {
+                                    moduleManager.installOrUpdate(ManagedModuleId.OBSCURA)
+                                }
+                            },
+                            badge = {
+                                val info = moduleInfos.firstOrNull { it.module == ManagedModuleId.OBSCURA }
+                                if (info != null) {
+                                    ModuleStateBadge(info = info) { moduleManager.installOrUpdate(ManagedModuleId.OBSCURA) }
+                                }
+                            },
+                            colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                        )
+
+                        if (savedSessions.isNotEmpty()) {
+                            Text(
+                                text = "History",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                            savedSessions.forEach { session ->
+                                NavigationDrawerItem(
+                                    label = {
+                                        Text(
+                                            text = session.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    icon = { Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null) },
+                                    selected = session.id == currentSessionId && messages.isNotEmpty(),
+                                    onClick = {
+                                        scope.launch {
+                                            val loaded = historyRepo.loadMessages(session.id)
+                                            messages.clear()
+                                            messages.addAll(loaded)
+                                            liveSteps.clear()
+                                            currentSessionId = session.id
+                                            activeAgent = session.agent
+                                            drawerState.close()
+                                        }
+                                    },
+                                    badge = {
+                                        IconButton(
+                                            onClick = { scope.launch { historyRepo.deleteSession(session.id) } },
+                                            modifier = Modifier.size(28.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Delete chat",
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    },
+                                    colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                                )
+                            }
+                        }
                     }
 
-                    Text(
-                        text = "Tools",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
-                    NavigationDrawerItem(
-                        label = { Text("Obscura Browser") },
-                        icon = { Icon(Icons.Rounded.Language, contentDescription = null) },
-                        selected = false,
-                        onClick = {
-                            if (moduleManager.isInstalled(ManagedModuleId.OBSCURA)) {
-                                scope.launch { drawerState.close() }
-                                showObscuraSheet = true
-                            } else {
-                                moduleManager.installOrUpdate(ManagedModuleId.OBSCURA)
-                            }
-                        },
-                        badge = {
-                            val info = moduleInfos.firstOrNull { it.module == ManagedModuleId.OBSCURA }
-                            if (info != null) {
-                                ModuleStateBadge(info = info) { moduleManager.installOrUpdate(ManagedModuleId.OBSCURA) }
-                            }
-                        },
-                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
-                    )
-
-                    Spacer(modifier = Modifier.weight(1f))
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     NavigationDrawerItem(
@@ -276,14 +357,11 @@ fun OneCoreChatScreen(
                     selectedModel = selectedModel,
                     onOpenMenu = { scope.launch { drawerState.open() } },
                     onOpenModels = {
-                        scope.launch {
-                            availableModels = BridgeCatalog.fetchOpenCodeModels(bridge)
-                            showModelSheet = true
-                        }
+                        showModelSheet = true
+                        loadModels()
                     },
                     onNewChat = {
-                        messages.clear()
-                        liveSteps.clear()
+                        startNewChat()
                     },
                 )
             },
@@ -382,11 +460,13 @@ fun OneCoreChatScreen(
     if (showModelSheet) {
         ModelPickerSheet(
             models = availableModels,
+            isLoading = modelsLoading,
             selected = selectedModel,
             onSelect = {
                 selectedModel = it
                 showModelSheet = false
             },
+            onRetry = ::loadModels,
             onDismiss = { showModelSheet = false },
         )
     }
@@ -548,12 +628,20 @@ private fun MessageBubble(msg: ChatMessage) {
             border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
-            Text(
-                text = msg.text,
-                color = if (msg.isUser) Color.White else MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            )
+            if (msg.isUser) {
+                Text(
+                    text = msg.text,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            } else {
+                OneCoreMarkdownText(
+                    markdown = msg.text,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                )
+            }
         }
     }
 }
@@ -800,8 +888,10 @@ private fun SettingsSheet(
 @Composable
 private fun ModelPickerSheet(
     models: List<ModelOption>,
+    isLoading: Boolean,
     selected: ModelOption?,
     onSelect: (ModelOption?) -> Unit,
+    onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -819,12 +909,28 @@ private fun ModelPickerSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Models", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            if (models.isEmpty()) {
+            if (isLoading && models.isEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Loading models from OpenCode bridge...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else if (models.isEmpty()) {
                 Text(
                     text = "Install OpenCode in Settings to load built-in free and provider models.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                OutlinedButton(onClick = onRetry, shape = OneCoreTokens.Radii.Pill) {
+                    Text("Retry")
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxWidth().height(320.dp),

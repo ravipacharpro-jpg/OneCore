@@ -139,7 +139,6 @@ class BridgeProcessManager(private val context: Context) {
             "--no-claude",
             "--no-codex",
             "--no-dsh",
-            "--no-hub",
             "--no-proxy-headers",
             "--dir", workspaceDir.absolutePath,
         )
@@ -150,7 +149,20 @@ class BridgeProcessManager(private val context: Context) {
             put("PREFIX", prefixDir.absolutePath)
             put("TMPDIR", context.cacheDir.absolutePath)
             put("GLIBC_DIR", glibcDir.absolutePath)
-            put("PATH", "${homeDir.absolutePath}/.opencode/bin:${prefixDir.absolutePath}/bin:/system/bin:/system/xbin")
+            put("LD_LIBRARY_PATH", "${prefixDir.absolutePath}/lib")
+            put("SSL_CERT_FILE", "${prefixDir.absolutePath}/etc/tls/cert.pem")
+            put("CURL_CA_BUNDLE", "${prefixDir.absolutePath}/etc/tls/cert.pem")
+            put(
+                "PATH",
+                listOf(
+                    "${homeDir.absolutePath}/.opencode/bin",
+                    "${homeDir.absolutePath}/.local/bin",
+                    "${homeDir.absolutePath}/.antigravity/bin",
+                    "${prefixDir.absolutePath}/bin",
+                    "/system/bin",
+                    "/system/xbin",
+                ).joinToString(":")
+            )
         }
         process = runCatching { pb.start() }.getOrNull()
     }
