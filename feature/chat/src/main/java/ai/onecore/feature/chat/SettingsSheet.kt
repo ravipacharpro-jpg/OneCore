@@ -851,6 +851,16 @@ private fun McpServersSection() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { saveEntry("fetch", "npx -y @modelcontextprotocol/server-fetch", false, true) },
+                    shape = OneCoreTokens.Radii.Pill,
+                ) { Text("+ Web Fetch") }
+                OutlinedButton(
+                    onClick = { saveEntry("github", "npx -y @modelcontextprotocol/server-github", false, true) },
+                    shape = OneCoreTokens.Radii.Pill,
+                ) { Text("+ GitHub") }
+            }
             if (servers.isEmpty()) {
                 Text("No custom MCP servers configured yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {

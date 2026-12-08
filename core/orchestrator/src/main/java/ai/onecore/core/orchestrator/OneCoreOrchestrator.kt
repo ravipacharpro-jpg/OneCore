@@ -321,23 +321,38 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             runCatching { modelConn.responseCode }
         }
 
-        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 5000
-            readTimeout = 0
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            bridge.applyAuth(this)
-        }
-        val body = JSONObject().put("text", prompt).apply {
-            put("agent", agentMode)
-            if (reasoningLevel != "Auto") {
-                put("variant", reasoningLevel.lowercase())
-                put("reasoningEffort", reasoningLevel.lowercase())
+        var promptPosted = false
+        var lastPostErr: Throwable? = null
+        for (attempt in 0..2) {
+            val res = runCatching {
+                val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 5000
+                    readTimeout = 0
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    bridge.applyAuth(this)
+                }
+                val safePrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
+                val body = JSONObject().put("text", safePrompt).apply {
+                    put("agent", agentMode)
+                    if (reasoningLevel != "Auto") {
+                        put("variant", reasoningLevel.lowercase())
+                        put("reasoningEffort", reasoningLevel.lowercase())
+                    }
+                }
+                promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = promptConn.responseCode
+                if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
             }
+            if (res.isSuccess) {
+                promptPosted = true
+                break
+            }
+            lastPostErr = res.exceptionOrNull()
+            if (attempt < 2) delay(1000L * (attempt + 1))
         }
-        promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        if (promptConn.responseCode !in 200..299) error("OpenCode rejected prompt (HTTP ${promptConn.responseCode})")
+        if (!promptPosted) throw (lastPostErr ?: IllegalStateException("Failed to reach OpenCode"))
 
         var lastRetryErr: String? = null
         var lastStreamed = ""
@@ -345,7 +360,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         var stablePolls = 0
         var silentPolls = 0
         while (silentPolls < 3600) {
-            delay(250)
+            val rt = Runtime.getRuntime()
+            val usedPct = (rt.totalMemory() - rt.freeMemory()).toFloat() / rt.maxMemory().coerceAtLeast(1L).toFloat()
+            val pollDelayMs = when {
+                usedPct > 0.80f -> 550L
+                usedPct > 0.65f -> 350L
+                else -> 200L
+            }
+            delay(pollDelayMs)
             val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000

@@ -114,6 +114,41 @@ class ChatHistoryRepository(context: Context) {
         _sessions.value = sorted
     }
 
+    suspend fun findRelevantSnippets(
+        query: String,
+        excludeSessionId: String? = null,
+        limit: Int = 2,
+    ): List<String> = withContext(Dispatchers.IO) {
+        val terms = query.lowercase()
+            .split(Regex("[^a-z0-9\\u0900-\\u097F]+"))
+            .filter { it.length >= 3 }
+            .distinct()
+        if (terms.isEmpty()) return@withContext emptyList()
+
+        val scored = mutableListOf<Pair<Int, String>>()
+        for (summary in _sessions.value.take(10)) {
+            if (summary.id == excludeSessionId) continue
+            val f = File(dir, "${summary.id}.json")
+            if (!f.exists()) continue
+            runCatching {
+                val arr = JSONArray(f.readText())
+                for (i in 0 until arr.length()) {
+                    val text = arr.optJSONObject(i)?.optString("text").orEmpty().trim()
+                    if (text.length < 12) continue
+                    val lower = text.lowercase()
+                    val hits = terms.count { lower.contains(it) }
+                    if (hits >= 2 || (terms.size == 1 && hits == 1)) {
+                        scored.add(hits to "[${summary.title}]: ${text.take(200)}")
+                    }
+                }
+            }
+        }
+        scored.sortedByDescending { it.first }
+            .map { it.second }
+            .distinct()
+            .take(limit)
+    }
+
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
         File(dir, "$sessionId.json").delete()
         val updated = _sessions.value.filterNot { it.id == sessionId }

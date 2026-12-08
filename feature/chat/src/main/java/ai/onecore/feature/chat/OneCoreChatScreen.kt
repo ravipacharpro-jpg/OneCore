@@ -619,7 +619,13 @@ fun OneCoreChatScreen(
             OneCoreAgentService.start(context, "${selectedModel?.displayName ?: "OpenCode"} · ${agentMode.replaceFirstChar { it.uppercase() }}")
             try {
                 resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-                orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel, agentMode) { vault.getToken(it) }.collect { event ->
+                val recalled = resolvedHistoryRepo.findRelevantSnippets(promptToAgent, excludeSessionId = sessionIdForRun)
+                val effectivePrompt = if (recalled.isNotEmpty()) {
+                    "[Background memory from past chats:\n${recalled.joinToString("\n")}\n]\n\n$promptToAgent"
+                } else {
+                    promptToAgent
+                }
+                orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode) { vault.getToken(it) }.collect { event ->
                     when (event) {
                         is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
                         is OrchestratorEvent.StepUpdate -> {
