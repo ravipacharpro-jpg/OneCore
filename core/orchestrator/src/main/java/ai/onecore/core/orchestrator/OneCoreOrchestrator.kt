@@ -239,8 +239,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         var lastRetryErr: String? = null
         var lastStreamed = ""
         var stablePolls = 0
-        repeat(120) {
-            delay(350)
+        repeat(240) {
+            delay(180)
             val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000
@@ -291,7 +291,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     } else {
                         stablePolls++
                     }
-                    if (sessionIdle || completedAt > 0L || stablePolls >= 3) {
+                    if (sessionIdle || completedAt > 0L || stablePolls >= 5) {
                         return@runCatching LocalOpenCodeOutcome(
                             text = finalText,
                             toolSteps = toolSteps,

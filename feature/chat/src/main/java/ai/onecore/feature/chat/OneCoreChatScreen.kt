@@ -150,6 +150,7 @@ fun OneCoreChatScreen(
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
     var isRunning by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
+    var displayedStreamText by remember { mutableStateOf("") }
     var activeRunJob by remember { mutableStateOf<Job?>(null) }
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
@@ -175,9 +176,26 @@ fun OneCoreChatScreen(
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
 
-    LaunchedEffect(messages.size, liveSteps.size, streamingText.length) {
+    LaunchedEffect(messages.size, liveSteps.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    LaunchedEffect(streamingText, isRunning) {
+        if (!isRunning || streamingText.isEmpty()) {
+            displayedStreamText = ""
+            return@LaunchedEffect
+        }
+        if (displayedStreamText.length > streamingText.length || !streamingText.startsWith(displayedStreamText)) {
+            displayedStreamText = streamingText
+            return@LaunchedEffect
+        }
+        while (displayedStreamText.length < streamingText.length) {
+            val remaining = streamingText.length - displayedStreamText.length
+            val step = (remaining / 5).coerceIn(1, 10)
+            displayedStreamText = streamingText.take(displayedStreamText.length + step)
+            delay(16L)
         }
     }
 
@@ -516,12 +534,12 @@ fun OneCoreChatScreen(
                                 },
                             )
                         }
-                        if (streamingText.isNotBlank()) {
+                        if (displayedStreamText.isNotBlank()) {
                             item(key = "streaming-bubble") {
                                 MessageBubble(
-                                    msg = ChatMessage(isUser = false, agent = activeAgent, text = streamingText),
+                                    msg = ChatMessage(isUser = false, agent = activeAgent, text = displayedStreamText),
                                     onCopy = {
-                                        clipboard.setText(AnnotatedString(streamingText))
+                                        clipboard.setText(AnnotatedString(streamingText.ifBlank { displayedStreamText }))
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     },
                                 )
@@ -531,7 +549,7 @@ fun OneCoreChatScreen(
                             item(key = "live-steps") {
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
                             }
-                        } else if (isRunning && streamingText.isBlank()) {
+                        } else if (isRunning && displayedStreamText.isBlank()) {
                             item(key = "typing-pill") {
                                 Surface(
                                     shape = OneCoreTokens.Radii.Pill,
