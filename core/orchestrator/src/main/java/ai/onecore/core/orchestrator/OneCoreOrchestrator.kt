@@ -2,10 +2,14 @@ package ai.onecore.core.orchestrator
 
 import ai.onecore.core.vault.CapabilityManifest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -277,6 +281,15 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }.getOrDefault(false)
     }
 
+    private fun stripAnsiAndTrim(raw: String, maxChars: Int = 480): String {
+        val cleaned = raw.replace(Regex("""\u001B\[[0-9;?]*[A-Za-z]"""), "").trim()
+        if (cleaned.length <= maxChars) return cleaned
+        return "... " + cleaned.takeLast(maxChars)
+    }
+
+    private fun extractMsgId(msg: JSONObject, fallback: String = ""): String =
+        msg.optString("id").ifBlank { msg.optJSONObject("info")?.optString("id").orEmpty() }.ifBlank { fallback }
+
     private suspend fun runLocalOpenCode(
         prompt: String,
         bridge: BridgeProcessManager,
@@ -302,7 +315,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         } else {
             var createConn = openSession()
             if (createConn.responseCode !in 200..299) {
-                Thread.sleep(1500)
+                delay(1500)
                 createConn = openSession()
             }
             if (createConn.responseCode !in 200..299) error("Could not start OpenCode session (HTTP ${createConn.responseCode})")
@@ -326,7 +339,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     val snapArr = JSONObject(snapConn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("data")
                     if (snapArr != null) {
                         for (k in 0 until snapArr.length()) {
-                            val mid = snapArr.optJSONObject(k)?.optString("id").orEmpty()
+                            val obj = snapArr.optJSONObject(k) ?: continue
+                            val mid = extractMsgId(obj)
                             if (mid.isNotBlank()) priorMsgIds.add(mid)
                         }
                     }
@@ -394,133 +408,251 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val emittedSteps = HashMap<String, String>()
         var stablePolls = 0
         var silentPolls = 0
-        while (silentPolls < 3600) {
-            val rt = Runtime.getRuntime()
-            val usedPct = (rt.totalMemory() - rt.freeMemory()).toFloat() / rt.maxMemory().coerceAtLeast(1L).toFloat()
-            val pollDelayMs = when {
-                usedPct > 0.80f -> 550L
-                usedPct > 0.65f -> 350L
-                else -> 200L
-            }
-            delay(pollDelayMs)
-            val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 3000
-                readTimeout = 6000
-                bridge.applyAuth(this)
-            }
-            if (listConn.responseCode !in 200..299) {
-                silentPolls++
-                continue
-            }
-            val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
-            val arr = listJson.optJSONArray("data")
-            if (arr == null) {
-                silentPolls++
-                continue
-            }
-            var sessionIdle = false
-            for (i in 0 until arr.length()) {
-                val item = arr.optJSONObject(i) ?: continue
-                if (item.optString("type") == "idle") {
-                    sessionIdle = true
-                    break
-                }
-            }
-            if (!sessionIdle) {
-                silentPolls = 0
-            } else {
-                silentPolls++
-            }
-            var latestText = ""
-            var latestCompletedAt = 0L
-            var hasLatestAssistant = false
-            val allToolSteps = mutableListOf<AgentStep>()
-            for (i in (arr.length() - 1) downTo 0) {
-                val msg = arr.optJSONObject(i) ?: continue
-                val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
-                if (roleOrType != "assistant") continue
-                msg.optJSONObject("retry")?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
-                    lastRetryErr = it
-                }
-                val directErr = msg.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-                    ?: msg.optJSONObject("error")?.optJSONObject("data")?.optString("message")?.takeIf { it.isNotBlank() }
-                if (directErr != null) {
-                    lastRetryErr = directErr
-                }
-                val msgId = msg.optString("id").ifBlank { msg.optJSONObject("info")?.optString("id").orEmpty() }.ifBlank { "msg_$i" }
-                if (msgId in priorMsgIds) continue
-                val completedAt = (msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
-                    .takeIf { it > 0L }
-                    ?: (msg.optJSONObject("info")?.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
-                val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
-                val textBuf = StringBuilder()
-                for (j in 0 until parts.length()) {
-                    val p = parts.optJSONObject(j) ?: continue
-                    val pType = p.optString("type").lowercase()
-                    if (pType.contains("tool") || p.has("tool") || p.has("toolName")) {
-                        val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Action" }
-                        val stateObj = p.optJSONObject("state")
-                        val statusStr = stateObj?.optString("status").orEmpty()
-                        val inputObj = stateObj?.optJSONObject("input")
-                        val cleanDetail = stateObj?.optString("title")?.ifBlank { null }
-                            ?: inputObj?.optString("command")?.ifBlank { null }
-                            ?: inputObj?.optString("path")?.substringAfterLast('/')?.ifBlank { null }
-                            ?: inputObj?.optString("pattern")?.ifBlank { null }
-                            ?: p.optString("title").ifBlank { p.optString("command") }
-                            ?: ""
-                        val stepState = if (statusStr == "completed" || statusStr == "error") TaskStepState.COMPLETED else TaskStepState.RUNNING
-                        val stepId = p.optString("callID").ifBlank { "${msgId}_$j" }
-                        val step = AgentStep(
-                            id = stepId,
-                            title = toolName.replaceFirstChar { it.uppercase() },
-                            detail = cleanDetail.ifBlank { if (stepState == TaskStepState.COMPLETED) "Done" else "Running..." },
-                            state = stepState,
-                        )
-                        allToolSteps.add(step)
-                        val sig = "$stepState:${step.detail}"
-                        if (emittedSteps[stepId] != sig) {
-                            emittedSteps[stepId] = sig
-                            silentPolls = 0
-                            onStep(step)
+
+        @Volatile var sseIdle = false
+        @Volatile var sseError: String? = null
+        val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+
+        coroutineScope {
+            val sseJob = launch(Dispatchers.IO) {
+                runCatching {
+                    val sseConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/event").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 5000
+                        readTimeout = 0
+                        setRequestProperty("Accept", "text/event-stream")
+                        bridge.applyAuth(this)
+                    }
+                    if (sseConn.responseCode !in 200..299) return@runCatching
+                    sseConn.inputStream.bufferedReader().use { reader ->
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (!line.startsWith("data:")) continue
+                            val payload = line.removePrefix("data:").trim()
+                            if (payload.isEmpty() || payload == "[DONE]") continue
+                            val ev = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                            val evType = ev.optString("type")
+                            val d = ev.optJSONObject("data") ?: ev.optJSONObject("properties") ?: continue
+                            val evSid = d.optString("sessionID")
+                                .ifBlank { d.optJSONObject("part")?.optString("sessionID").orEmpty() }
+                                .ifBlank { d.optJSONObject("info")?.optString("sessionID").orEmpty() }
+                            if (evSid.isNotBlank() && evSid != sessionId) continue
+                            when (evType) {
+                                "permission.asked" -> {
+                                    val permId = d.optString("id")
+                                    if (permId.isNotBlank()) {
+                                        runCatching {
+                                            val replyConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/permission/$permId/reply").openConnection() as HttpURLConnection).apply {
+                                                requestMethod = "POST"
+                                                connectTimeout = 3000
+                                                readTimeout = 5000
+                                                doOutput = true
+                                                setRequestProperty("Content-Type", "application/json")
+                                                bridge.applyAuth(this)
+                                            }
+                                            replyConn.outputStream.use { it.write("""{"decision":"once"}""".toByteArray(Charsets.UTF_8)) }
+                                            replyConn.responseCode
+                                        }
+                                    }
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "session.execution.failed" -> {
+                                    val msg = d.optJSONObject("error")?.optString("message").orEmpty()
+                                    if (msg.isNotBlank()) sseError = msg
+                                    sseIdle = true
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "session.idle", "session.execution.succeeded", "session.execution.interrupted" -> {
+                                    sseIdle = true
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "session.execution.started" -> {
+                                    sseIdle = false
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "session.tool.called", "session.text.ended", "message.part.updated", "message.updated" -> {
+                                    wakeChannel.trySend(Unit)
+                                }
+                            }
                         }
+                    }
+                }
+            }
+            try {
+                while (silentPolls < 3600) {
+                    val rt = Runtime.getRuntime()
+                    val usedPct = (rt.totalMemory() - rt.freeMemory()).toFloat() / rt.maxMemory().coerceAtLeast(1L).toFloat()
+                    val pollDelayMs = when {
+                        usedPct > 0.80f -> 550L
+                        usedPct > 0.65f -> 350L
+                        else -> 200L
+                    }
+                    withTimeoutOrNull(pollDelayMs) { wakeChannel.receive() }
+                    val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=30&order=desc").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 3000
+                        readTimeout = 6000
+                        bridge.applyAuth(this)
+                    }
+                    if (listConn.responseCode !in 200..299) {
+                        silentPolls++
                         continue
                     }
-                    if (pType == "reasoning") continue
-                    val t = p.optString("text").ifBlank { p.optString("content") }
-                    if (t.isNotBlank()) textBuf.append(t)
+                    val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
+                    val arr = listJson.optJSONArray("data")
+                    if (arr == null) {
+                        silentPolls++
+                        continue
+                    }
+                    var sessionIdle = sseIdle
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        if (item.optString("type") == "idle") {
+                            sessionIdle = true
+                            break
+                        }
+                    }
+                    if (!sessionIdle) {
+                        silentPolls = 0
+                    } else {
+                        silentPolls++
+                    }
+                    val turnTextBlocks = mutableListOf<String>()
+                    var latestCompletedAt = 0L
+                    var hasLatestAssistant = false
+                    val allToolSteps = mutableListOf<AgentStep>()
+                    for (i in (arr.length() - 1) downTo 0) {
+                        val msg = arr.optJSONObject(i) ?: continue
+                        val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
+                        if (roleOrType != "assistant") continue
+                        msg.optJSONObject("retry")?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
+                            lastRetryErr = it
+                        }
+                        val directErr = msg.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                            ?: msg.optJSONObject("error")?.optJSONObject("data")?.optString("message")?.takeIf { it.isNotBlank() }
+                        if (directErr != null) {
+                            lastRetryErr = directErr
+                        }
+                        val msgId = extractMsgId(msg, "msg_$i")
+                        if (msgId in priorMsgIds) continue
+                        val completedAt = (msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
+                            .takeIf { it > 0L }
+                            ?: (msg.optJSONObject("info")?.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
+                        val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
+                        val textBuf = StringBuilder()
+                        for (j in 0 until parts.length()) {
+                            val p = parts.optJSONObject(j) ?: continue
+                            val pType = p.optString("type").lowercase()
+                            if (pType.contains("tool") || p.has("tool") || p.has("toolName")) {
+                                val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Action" }
+                                val stateObj = p.optJSONObject("state")
+                                val statusStr = stateObj?.optString("status").orEmpty()
+                                val inputObj = stateObj?.optJSONObject("input")
+                                val cmdLabel = stateObj?.optString("title")?.ifBlank { null }
+                                    ?: inputObj?.optString("command")?.ifBlank { null }
+                                    ?: inputObj?.optString("path")?.substringAfterLast('/')?.ifBlank { null }
+                                    ?: inputObj?.optString("pattern")?.ifBlank { null }
+                                    ?: p.optString("title").ifBlank { p.optString("command") }
+                                    ?: ""
+                                val rawOut = stateObj?.optString("error")?.ifBlank { null }
+                                    ?: stateObj?.optString("output")?.ifBlank { null }
+                                    ?: stateObj?.optString("content")?.ifBlank { null }
+                                val cleanDetail = buildString {
+                                    if (cmdLabel.isNotBlank()) append(cmdLabel.trim())
+                                    if (!rawOut.isNullOrBlank()) {
+                                        if (isNotEmpty()) append('\n')
+                                        append(stripAnsiAndTrim(rawOut, 480))
+                                    }
+                                }
+                                val stepState = when (statusStr) {
+                                    "error", "failed" -> TaskStepState.FAILED
+                                    "completed" -> TaskStepState.COMPLETED
+                                    else -> TaskStepState.RUNNING
+                                }
+                                val stepId = p.optString("callID").ifBlank { "${msgId}_$j" }
+                                val step = AgentStep(
+                                    id = stepId,
+                                    title = toolName.replaceFirstChar { it.uppercase() },
+                                    detail = cleanDetail.ifBlank { if (stepState == TaskStepState.COMPLETED) "Done" else "Running..." },
+                                    state = stepState,
+                                )
+                                allToolSteps.add(step)
+                                val sig = "$stepState:${step.detail}"
+                                if (emittedSteps[stepId] != sig) {
+                                    emittedSteps[stepId] = sig
+                                    silentPolls = 0
+                                    onStep(step)
+                                }
+                                continue
+                            }
+                            if (pType == "reasoning") {
+                                val rText = p.optString("text").ifBlank { p.optString("content") }.trim()
+                                if (rText.isNotBlank()) {
+                                    val stepId = "${msgId}_reason_$j"
+                                    val rState = if (completedAt > 0L) TaskStepState.COMPLETED else TaskStepState.RUNNING
+                                    val step = AgentStep(
+                                        id = stepId,
+                                        title = "Thinking",
+                                        detail = stripAnsiAndTrim(rText, 240),
+                                        state = rState,
+                                    )
+                                    val sig = "$rState:${step.detail}"
+                                    if (emittedSteps[stepId] != sig) {
+                                        emittedSteps[stepId] = sig
+                                        onStep(step)
+                                    }
+                                }
+                                continue
+                            }
+                            val t = p.optString("text").ifBlank { p.optString("content") }
+                            if (t.isNotBlank()) textBuf.append(t)
+                        }
+                        hasLatestAssistant = true
+                        latestCompletedAt = completedAt
+                        val t = textBuf.toString().trim()
+                        if (t.isNotBlank()) turnTextBlocks.add(t)
+                    }
+                    val combinedText = turnTextBlocks.joinToString("\n\n").trim()
+                    val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
+                    if (sseError != null && combinedText.isBlank() && !anyRunningTool) {
+                        error(sseError!!)
+                    }
+                    if (hasLatestAssistant && combinedText.isNotBlank()) {
+                        if (combinedText != lastStreamed) {
+                            lastStreamed = combinedText
+                            stablePolls = 0
+                            silentPolls = 0
+                            onDelta(combinedText)
+                        } else {
+                            stablePolls++
+                        }
+                        val finishedCleanly = (sessionIdle && !anyRunningTool && (combinedText.isNotBlank() || allToolSteps.isNotEmpty())) ||
+                            (latestCompletedAt > 0L && !anyRunningTool && combinedText.isNotBlank() && stablePolls >= 4) ||
+                            (!anyRunningTool && combinedText.isNotBlank() && stablePolls >= 12)
+                        if (finishedCleanly) {
+                            val resolvedText = combinedText.ifBlank { "Task completed." }
+                            return@coroutineScope LocalOpenCodeOutcome(
+                                text = resolvedText,
+                                toolSteps = allToolSteps,
+                            )
+                        }
+                    } else if (sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 6)) {
+                        val errMsg = sseError ?: lastRetryErr
+                        if (!errMsg.isNullOrBlank()) error(errMsg)
+                        return@coroutineScope LocalOpenCodeOutcome(
+                            text = "Task completed.",
+                            toolSteps = allToolSteps,
+                        )
+                    }
                 }
-                hasLatestAssistant = true
-                latestCompletedAt = completedAt
-                val t = textBuf.toString().trim()
-                if (t.isNotBlank()) latestText = t
-            }
-            val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
-            if (hasLatestAssistant && latestText.isNotBlank()) {
-                if (latestText != lastStreamed) {
-                    lastStreamed = latestText
-                    stablePolls = 0
-                    silentPolls = 0
-                    onDelta(latestText)
-                } else {
-                    stablePolls++
+                if (lastStreamed.isNotBlank()) {
+                    return@coroutineScope LocalOpenCodeOutcome(text = lastStreamed, toolSteps = emptyList())
                 }
-                val finishedCleanly = (sessionIdle && (latestText.isNotBlank() || allToolSteps.isNotEmpty())) ||
-                    (latestCompletedAt > 0L && !anyRunningTool && latestText.isNotBlank() && stablePolls >= 5) ||
-                    (!anyRunningTool && latestText.isNotBlank() && stablePolls >= 12)
-                if (finishedCleanly) {
-                    val resolvedText = latestText.ifBlank { "Task completed." }
-                    return@runCatching LocalOpenCodeOutcome(
-                        text = resolvedText,
-                        toolSteps = allToolSteps,
-                    )
-                }
+                error(sseError ?: lastRetryErr ?: "Timed out waiting for OpenCode response")
+            } finally {
+                sseJob.cancel()
             }
         }
-        if (lastStreamed.isNotBlank()) {
-            return@runCatching LocalOpenCodeOutcome(text = lastStreamed, toolSteps = emptyList())
-        }
-        error(lastRetryErr ?: "Timed out waiting for OpenCode response")
     }
 }
 

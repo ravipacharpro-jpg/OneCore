@@ -1826,6 +1826,8 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
     val latest = steps.lastOrNull()
     val latestKey = "${latest?.title.orEmpty()} ${latest?.detail.orEmpty()}".lowercase()
     val statusLabel = when {
+        listOf("think", "reason").any { latestKey.contains(it) } ->
+            if (isLive) "Thinking..." else "Thought process"
         listOf("read", "glob", "grep", "list", "inspect").any { latestKey.contains(it) } ->
             if (isLive) "Analyzing..." else "Analyzed files"
         listOf("edit", "write", "patch", "create").any { latestKey.contains(it) } ->
@@ -1867,15 +1869,41 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
                 Column(modifier = Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     steps.forEach { step ->
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                            Icon(
-                                Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                tint = if (step.state == TaskStepState.COMPLETED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 2.dp).size(14.dp),
-                            )
+                            when (step.state) {
+                                TaskStepState.RUNNING -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.padding(top = 3.dp).size(12.dp),
+                                        strokeWidth = 1.8.dp,
+                                    )
+                                }
+                                TaskStepState.FAILED -> {
+                                    Icon(
+                                        Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.padding(top = 2.dp).size(14.dp),
+                                    )
+                                }
+                                TaskStepState.COMPLETED -> {
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(top = 2.dp).size(14.dp),
+                                    )
+                                }
+                            }
                             Column {
                                 Text(step.title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                Text(step.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = step.detail,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = if ('\n' in step.detail) androidx.compose.ui.text.font.FontFamily.Monospace else androidx.compose.ui.text.font.FontFamily.Default,
+                                    ),
+                                    color = if (step.state == TaskStepState.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 8,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
