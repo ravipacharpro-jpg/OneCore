@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
@@ -63,7 +64,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         emit(OrchestratorEvent.StepUpdate(step1))
 
         // Try local OpenCode engine first (supports free built-in models with zero API key)
-        if (bridge != null && bridge.awaitReady(5000L) && isOpenCodeInstalled(bridge)) {
+        if (bridge != null && isOpenCodeInstalled(bridge)) {
+            if (!bridge.awaitReady(15000L)) {
+                val failStep = AgentStep(title = "Bridge Starting", detail = "Local OpenCode bridge is still starting", state = TaskStepState.FAILED)
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Local OpenCode bridge is still starting. Please send your message again in a moment.", steps = listOf(step1, failStep))))
+                return@flow
+            }
             val startStep = AgentStep(title = "Running OpenCode Engine", detail = selectedModel?.displayName ?: "Default free model", state = TaskStepState.RUNNING)
             emit(OrchestratorEvent.StepUpdate(startStep))
             val localRes = runLocalOpenCode(prompt, bridge, selectedModel)
@@ -153,30 +159,38 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
     private data class LocalOpenCodeOutcome(val text: String, val reasoning: String?)
 
-    private fun isOpenCodeInstalled(bridge: BridgeProcessManager): Boolean = runCatching {
-        val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1500
-            readTimeout = 3000
-            bridge.applyAuth(this)
-        }
-        if (statusConn.responseCode !in 200..299) return@runCatching false
-        JSONObject(statusConn.inputStream.bufferedReader().use { it.readText() }).optBoolean("installed", false)
-    }.getOrDefault(false)
+    private fun isOpenCodeInstalled(bridge: BridgeProcessManager): Boolean {
+        if (File(bridge.homeDir, ".opencode/bin/opencode").exists()) return true
+        return runCatching {
+            val statusConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1500
+                readTimeout = 10000
+                bridge.applyAuth(this)
+            }
+            if (statusConn.responseCode !in 200..299) return@runCatching false
+            JSONObject(statusConn.inputStream.bufferedReader().use { it.readText() }).optBoolean("installed", false)
+        }.getOrDefault(false)
+    }
 
     private fun runLocalOpenCode(
         prompt: String,
         bridge: BridgeProcessManager,
         selectedModel: ModelOption?,
     ): Result<LocalOpenCodeOutcome> = runCatching {
-        val createConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
+        fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
             readTimeout = 35000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
+            outputStream.use { it.write("{}".toByteArray()) }
         }
-        createConn.outputStream.use { it.write("{}".toByteArray()) }
+        var createConn = openSession()
+        if (createConn.responseCode !in 200..299) {
+            Thread.sleep(1500)
+            createConn = openSession()
+        }
         if (createConn.responseCode !in 200..299) error("Could not start OpenCode session (HTTP ${createConn.responseCode})")
         val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
         val sessionId = (createJson.optJSONObject("data") ?: createJson).optString("id")
