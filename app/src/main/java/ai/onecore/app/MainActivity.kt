@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
             val vault = remember { VaultRepository(applicationContext) }
             val bridge = remember { BridgeProcessManager(applicationContext) }
             val moduleManager = remember { ModuleManager(applicationContext, bridge) }
-            val historyRepo = remember(bridge) { ChatHistoryRepository(bridge.homeDir) }
+            val historyRepo = remember { ChatHistoryRepository(applicationContext) }
             LaunchedEffect(Unit) { bridge.ensureStarted() }
             OneCoreTheme(darkTheme = true) {
                 OneCoreChatScreen(

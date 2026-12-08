@@ -114,18 +114,20 @@ fun OneCoreChatScreen(
     vault: VaultRepository,
     bridge: BridgeProcessManager,
     moduleManager: ModuleManager,
-    historyRepo: ChatHistoryRepository = remember(bridge) { ChatHistoryRepository(bridge.homeDir) },
+    historyRepo: ChatHistoryRepository? = null,
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
+    val context = LocalContext.current
+    val resolvedHistoryRepo = historyRepo ?: remember(context) { ChatHistoryRepository(context.applicationContext) }
     val manifest by vault.manifest.collectAsState()
     val moduleInfos by moduleManager.modules.collectAsState()
-    val savedSessions by historyRepo.sessions.collectAsState()
+    val savedSessions by resolvedHistoryRepo.sessions.collectAsState()
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
     var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
     var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
-    var currentSessionId by remember { mutableStateOf(historyRepo.newSessionId()) }
+    var currentSessionId by remember { mutableStateOf(resolvedHistoryRepo.newSessionId()) }
     var input by remember { mutableStateOf("") }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
@@ -140,7 +142,6 @@ fun OneCoreChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    val context = LocalContext.current
 
     LaunchedEffect(messages.size, liveSteps.size) {
         if (messages.isNotEmpty()) {
@@ -159,7 +160,7 @@ fun OneCoreChatScreen(
     fun startNewChat() {
         messages.clear()
         liveSteps.clear()
-        currentSessionId = historyRepo.newSessionId()
+        currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
     fun sendCurrentMessage() {
@@ -172,7 +173,7 @@ fun OneCoreChatScreen(
         isRunning = true
         val sessionIdForRun = currentSessionId
         scope.launch {
-            historyRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+            resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
             orchestrator.dispatch(activeAgent, text, manifest, selectedModel) { vault.getToken(it) }.collect { event ->
                 when (event) {
                     is OrchestratorEvent.StepUpdate -> {
@@ -192,7 +193,7 @@ fun OneCoreChatScreen(
                     is OrchestratorEvent.Completed -> {
                         liveSteps.clear()
                         messages.add(event.finalMessage)
-                        historyRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+                        resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
                         isRunning = false
                     }
                 }
@@ -306,7 +307,7 @@ fun OneCoreChatScreen(
                                     selected = session.id == currentSessionId && messages.isNotEmpty(),
                                     onClick = {
                                         scope.launch {
-                                            val loaded = historyRepo.loadMessages(session.id)
+                                            val loaded = resolvedHistoryRepo.loadMessages(session.id)
                                             messages.clear()
                                             messages.addAll(loaded)
                                             liveSteps.clear()
@@ -317,7 +318,7 @@ fun OneCoreChatScreen(
                                     },
                                     badge = {
                                         IconButton(
-                                            onClick = { scope.launch { historyRepo.deleteSession(session.id) } },
+                                            onClick = { scope.launch { resolvedHistoryRepo.deleteSession(session.id) } },
                                             modifier = Modifier.size(28.dp),
                                         ) {
                                             Icon(
