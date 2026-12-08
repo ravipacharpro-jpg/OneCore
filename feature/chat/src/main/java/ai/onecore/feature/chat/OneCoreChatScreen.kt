@@ -67,10 +67,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -685,10 +688,9 @@ fun OneCoreChatScreen(
                 if (messages.isEmpty()) {
                     val coreReady = moduleInfos.any { it.module == ManagedModuleId.OPENCODE && it.state is ModuleInstallState.Installed }
                     EmptyWorkspaceState(
-                        activeAgent = activeAgent,
                         showSetupBanner = !coreReady,
-                        onSelectAgent = { activeAgent = it },
                         onOpenSetup = { showSetupSheet = true },
+                        onAttachMedia = { filePickerLauncher.launch(arrayOf("*/*")) },
                         onQuickPrompt = { prompt ->
                             input = TextFieldValue("")
                             dispatchPrompt(prompt)
@@ -1298,27 +1300,44 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 
 @Composable
 private fun EmptyWorkspaceState(
-    activeAgent: AgentKind,
     showSetupBanner: Boolean,
-    onSelectAgent: (AgentKind) -> Unit,
     onOpenSetup: () -> Unit,
+    onAttachMedia: () -> Unit,
     onQuickPrompt: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
-        Text("OneCore", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        Surface(
+            shape = OneCoreTokens.Radii.Pill,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        ) {
+            Text(
+                text = "OneCore · OpenCode",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "What would you like to build?",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold,
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Choose an agent to start a conversation.",
+            text = "Ask anything, attach files or media, or pick a quick action below.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(modifier = Modifier.height(20.dp))
+        Spacer(modifier = Modifier.height(22.dp))
 
         Row(
             modifier = Modifier
@@ -1326,36 +1345,46 @@ private fun EmptyWorkspaceState(
                 .height(IntrinsicSize.Max),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AgentKind.entries.forEach { kind ->
-                val selected = kind == activeAgent
-                Surface(
-                    onClick = { onSelectAgent(kind) },
-                    shape = OneCoreTokens.Radii.Card,
-                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(kind.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = kind.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            minLines = 2,
-                            maxLines = 2,
-                        )
-                    }
-                }
-            }
+            StartActionCard(
+                icon = Icons.Rounded.Code,
+                title = "Write Code",
+                subtitle = "Scripts, APIs & clean UI",
+                onClick = { onQuickPrompt("Write a clean Python script to parse JSON logs") },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            StartActionCard(
+                icon = Icons.Rounded.AttachFile,
+                title = "Analyze Media",
+                subtitle = "Images, videos & docs",
+                onClick = onAttachMedia,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Max),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            StartActionCard(
+                icon = Icons.Rounded.BugReport,
+                title = "Debug & Fix",
+                subtitle = "Trace errors & crashes",
+                onClick = { onQuickPrompt("Help me debug a Kotlin Coroutines crash") },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            StartActionCard(
+                icon = Icons.Rounded.Terminal,
+                title = "Workspace",
+                subtitle = "Inspect project files",
+                onClick = { onQuickPrompt("Explain how this workspace is structured") },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
         }
 
         if (showSetupBanner) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Surface(
                 onClick = onOpenSetup,
                 shape = OneCoreTokens.Radii.Card,
@@ -1371,7 +1400,7 @@ private fun EmptyWorkspaceState(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Complete Workspace Setup", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = "Grant storage & install Linux + AI agents in one tap",
+                            text = "Grant permissions & install Linux + OpenCode",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -1380,32 +1409,37 @@ private fun EmptyWorkspaceState(
                 }
             }
         }
+    }
+}
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(
-            text = "Quick Starters",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                "Explain how this workspace is structured",
-                "Write a clean Python script to parse JSON logs",
-                "Help me debug a Kotlin Coroutines crash",
-            ).forEach { starter ->
-                Surface(
-                    onClick = { onQuickPrompt(starter) },
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Text(
-                        text = starter,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
-                }
+@Composable
+private fun StartActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        onClick = onClick,
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                )
             }
         }
     }
