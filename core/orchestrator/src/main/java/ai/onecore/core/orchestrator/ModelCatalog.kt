@@ -13,6 +13,7 @@ data class ModelOption(
     val displayName: String,
     val isFree: Boolean = false,
     val supportsReasoning: Boolean = false,
+    val variants: List<String> = emptyList(),
 )
 
 data class OpenCodeIntegration(
@@ -74,6 +75,17 @@ object BridgeCatalog {
                 (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
             val supportsReasoning = m.optJSONObject("compatibility")?.has("reasoningField") == true ||
                 m.optJSONObject("capabilities")?.optBoolean("reasoning", false) == true
+            val variantsObj = m.optJSONObject("variants")
+            val variantsList = mutableListOf<String>()
+            if (variantsObj != null) {
+                val keys = variantsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next().trim()
+                    if (k.isNotEmpty()) {
+                        variantsList.add(k.replaceFirstChar { it.uppercase() })
+                    }
+                }
+            }
             list.add(
                 ModelOption(
                     providerId = pid,
@@ -81,6 +93,7 @@ object BridgeCatalog {
                     displayName = name,
                     isFree = isFree,
                     supportsReasoning = supportsReasoning,
+                    variants = variantsList,
                 )
             )
         }

@@ -178,15 +178,24 @@ fun GitHubSignInSheet(
                     shape = OneCoreTokens.Radii.Pill,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(if (isConnected) "Switch GitHub Account" else "Sign in with GitHub")
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text(if (isConnected) "Re-authorize GitHub App" else "Authorize GitHub in Browser")
+                }
+                OutlinedButton(
+                    onClick = onFallbackManualToken,
+                    enabled = !loading,
+                    shape = OneCoreTokens.Radii.Pill,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Connect with Personal Access Token")
                 }
             }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = onFallbackManualToken) {
-                    Text("Use Access Token")
-                }
-                if (isConnected) {
+            if (isConnected) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDisconnect) {
                         Text("Sign Out", color = MaterialTheme.colorScheme.error)
                     }

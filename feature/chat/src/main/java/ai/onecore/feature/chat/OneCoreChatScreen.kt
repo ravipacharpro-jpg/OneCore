@@ -24,19 +24,30 @@ import ai.onecore.core.vault.TokenRequestPayload
 import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
-import android.app.Activity
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -65,6 +76,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.BugReport
@@ -123,6 +135,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -137,6 +150,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -263,26 +277,92 @@ fun OneCoreChatScreen(
         }
     }
 
-    val voiceInputLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
-            if (!spoken.isNullOrBlank()) {
-                val merged = if (input.text.isBlank()) spoken else "${input.text.trimEnd()} $spoken"
-                input = TextFieldValue(text = merged, selection = TextRange(merged.length))
-                runCatching { composerFocus.requestFocus() }
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voiceRms by remember { mutableFloatStateOf(0f) }
+    var voiceBaseText by remember { mutableStateOf("") }
+
+    val speechRecognizer = remember(context) {
+        if (SpeechRecognizer.isRecognitionAvailable(context)) {
+            SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+        } else null
+    }
+
+    DisposableEffect(speechRecognizer) {
+        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {
+                voiceRms = ((rmsdB + 2f) / 10f).coerceIn(0.05f, 1f)
             }
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {
+                isVoiceListening = false
+                voiceRms = 0f
+            }
+            override fun onError(error: Int) {
+                isVoiceListening = false
+                voiceRms = 0f
+            }
+            override fun onResults(results: Bundle?) {
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!spoken.isNullOrBlank()) {
+                    val merged = if (voiceBaseText.isBlank()) spoken else "${voiceBaseText.trimEnd()} $spoken"
+                    input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                }
+                isVoiceListening = false
+                voiceRms = 0f
+            }
+            override fun onPartialResults(partialResults: Bundle?) {
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                if (!partial.isNullOrBlank()) {
+                    val merged = if (voiceBaseText.isBlank()) partial else "${voiceBaseText.trimEnd()} $partial"
+                    input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                }
+            }
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        onDispose {
+            runCatching { speechRecognizer?.destroy() }
         }
     }
 
-    fun launchVoiceInput() {
+    fun startInlineListening() {
+        val sr = speechRecognizer ?: return
+        voiceBaseText = input.text
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message...")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         }
-        runCatching { voiceInputLauncher.launch(intent) }
+        isVoiceListening = true
+        voiceRms = 0.25f
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        runCatching { sr.startListening(intent) }.onFailure {
+            isVoiceListening = false
+            voiceRms = 0f
+        }
+    }
+
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startInlineListening()
+    }
+
+    fun launchVoiceInput() {
+        if (isVoiceListening) {
+            runCatching { speechRecognizer?.stopListening() }
+            isVoiceListening = false
+            voiceRms = 0f
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startInlineListening()
+        } else {
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
@@ -664,6 +744,8 @@ fun OneCoreChatScreen(
                     onValueChange = { input = it },
                     isRunning = isRunning,
                     isEditing = editingIndex != null,
+                    isVoiceListening = isVoiceListening,
+                    voiceRms = voiceRms,
                     attachedFiles = attachedFiles.toList(),
                     enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
                     activeAgent = activeAgent,
@@ -867,6 +949,11 @@ fun OneCoreChatScreen(
             onSelect = {
                 selectedModel = it
                 if (it != null) {
+                    val allowed = listOf("Auto") + it.variants
+                    if (reasoningLevel !in allowed) {
+                        reasoningLevel = "Auto"
+                        uiPrefs.edit().putString("reasoning_level", "Auto").apply()
+                    }
                     uiPrefs.edit()
                         .putString("sel_model_provider", it.providerId)
                         .putString("sel_model_id", it.modelId)
@@ -997,6 +1084,8 @@ private fun OneCoreComposer(
     onValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     isEditing: Boolean,
+    isVoiceListening: Boolean,
+    voiceRms: Float,
     attachedFiles: List<AttachedUpload>,
     enabled: Boolean,
     activeAgent: AgentKind,
@@ -1100,16 +1189,41 @@ private fun OneCoreComposer(
                         .weight(1f)
                         .focusRequester(focusRequester),
                 )
-                IconButton(
-                    onClick = onMicClick,
-                    enabled = !isRunning,
-                    modifier = Modifier.size(40.dp),
+                val infiniteTransition = rememberInfiniteTransition(label = "mic_pulse")
+                val pulsePhase by infiniteTransition.animateFloat(
+                    initialValue = 0.85f,
+                    targetValue = 1.25f,
+                    animationSpec = infiniteRepeatable(tween(650), RepeatMode.Reverse),
+                    label = "mic_ring",
+                )
+                val smoothRms by animateFloatAsState(targetValue = voiceRms, label = "mic_rms")
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.size(44.dp),
                 ) {
-                    Icon(
-                        Icons.Rounded.Mic,
-                        contentDescription = "Voice input",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    if (isVoiceListening) {
+                        val ringColor = MaterialTheme.colorScheme.primary
+                        Canvas(modifier = Modifier.size(44.dp)) {
+                            val r = (size.minDimension / 2f) * (0.72f + smoothRms * 0.28f) * pulsePhase.coerceAtMost(1.15f)
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(ringColor.copy(alpha = 0.42f), ringColor.copy(alpha = 0f)),
+                                ),
+                                radius = r,
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onMicClick,
+                        enabled = !isRunning,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isVoiceListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = if (isVoiceListening) "Stop listening" else "Voice input",
+                            tint = if (isVoiceListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Surface(
                     onClick = if (isRunning) onStop else onSend,
@@ -1481,6 +1595,8 @@ private fun SettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var category by remember { mutableStateOf<String?>(null) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1500,20 +1616,24 @@ private fun SettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Surface(
-                        onClick = onOpenSetup,
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    ) {
-                        Text(
-                            text = "Permissions",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (category != null) {
+                        IconButton(onClick = { category = null }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Rounded.ArrowBackIosNew, contentDescription = "Back", modifier = Modifier.size(16.dp))
+                        }
                     }
+                    Text(
+                        text = when (category) {
+                            "modules" -> "Modules & Runtimes"
+                            "accounts" -> "Accounts & GitHub"
+                            "voice" -> "Voice & Display"
+                            else -> "Settings"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                if (category == "modules") {
                     Surface(
                         onClick = onCheckUpdates,
                         shape = OneCoreTokens.Radii.Pill,
@@ -1528,145 +1648,195 @@ private fun SettingsSheet(
                 }
             }
 
-            Text("Modules & Agents", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            moduleInfos.forEach { info ->
-                val verText = when (val s = info.state) {
-                    is ModuleInstallState.Installed -> if (s.updateVersion != null) "${s.version} -> ${s.updateVersion}" else s.version
-                    is ModuleInstallState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%"
-                    is ModuleInstallState.Installing -> "Installing..."
-                    is ModuleInstallState.Failed -> s.reason
-                    ModuleInstallState.NotInstalled -> info.module.subtitle
-                }
-                Surface(
-                    onClick = {
-                        if (info.module == ManagedModuleId.OBSCURA && info.state is ModuleInstallState.Installed) {
-                            onOpenObscura()
-                        } else if (info.module == ManagedModuleId.OPENCODE) {
-                            onSelectAgent(AgentKind.OPENCODE)
-                        }
-                    },
-                    shape = OneCoreTokens.Radii.Card,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+            if (category == null) {
+                val installedCount = moduleInfos.count { it.state is ModuleInstallState.Installed }
+                val connectedCount = manifest.providers.count { it.isConnected }
+                SettingsCategoryRow(
+                    icon = Icons.Rounded.Terminal,
+                    title = "Modules & Runtimes",
+                    subtitle = "$installedCount of ${moduleInfos.size} installed (Linux, OpenCode, Obscura)",
+                    onClick = { category = "modules" },
+                )
+                SettingsCategoryRow(
+                    icon = Icons.Rounded.Key,
+                    title = "Accounts & GitHub",
+                    subtitle = "$connectedCount connected · OAuth App & Personal Tokens",
+                    onClick = { category = "accounts" },
+                )
+                SettingsCategoryRow(
+                    icon = Icons.Rounded.VolumeUp,
+                    title = "Voice & Display",
+                    subtitle = "Voice: $voicePreset · Text Size & Audio Preview",
+                    onClick = { category = "voice" },
+                )
+                SettingsCategoryRow(
+                    icon = Icons.Rounded.Settings,
+                    title = "Permissions & Setup",
+                    subtitle = "Storage, Background Alerts, Mic & Battery",
+                    onClick = onOpenSetup,
+                )
+            } else if (category == "modules") {
+                moduleInfos.forEach { info ->
+                    val verText = when (val s = info.state) {
+                        is ModuleInstallState.Installed -> if (s.updateVersion != null) "${s.version} -> ${s.updateVersion}" else s.version
+                        is ModuleInstallState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%"
+                        is ModuleInstallState.Installing -> "Installing..."
+                        is ModuleInstallState.Failed -> s.reason
+                        ModuleInstallState.NotInstalled -> info.module.subtitle
+                    }
+                    Surface(
+                        onClick = {
+                            if (info.module == ManagedModuleId.OBSCURA && info.state is ModuleInstallState.Installed) {
+                                onOpenObscura()
+                            } else if (info.module == ManagedModuleId.OPENCODE) {
+                                onSelectAgent(AgentKind.OPENCODE)
+                            }
+                        },
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                            Text(info.module.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(info.module.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
                         }
-                        ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
                     }
                 }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Display & Voice", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            Text("Text Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Small" to 0.9f, "Default" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
-                    val active = kotlin.math.abs(chatFontScale - scale) < 0.03f
-                    Surface(
-                        onClick = { onChangeFontScale(scale) },
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("AI Voice Style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Surface(
-                    onClick = onTestVoice,
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Text("Test Voice", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
-                }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    "Aria" to "Female",
-                    "Leo" to "Male",
-                    "Nova" to "Bright",
-                    "Kai" to "Deep",
-                ).forEach { (preset, tag) ->
-                    val active = voicePreset == preset
-                    Surface(
-                        onClick = { onChangeVoicePreset(preset) },
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+            } else if (category == "voice") {
+                Text("Text Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Small" to 0.9f, "Default" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
+                        val active = kotlin.math.abs(chatFontScale - scale) < 0.03f
+                        Surface(
+                            onClick = { onChangeFontScale(scale) },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Text(
-                                text = preset,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = tag,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp),
                             )
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text("Accounts & Token Vault", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            manifest.providers.forEach { cred ->
-                Surface(
-                    onClick = { onRequestToken(cred.provider) },
-                    shape = OneCoreTokens.Radii.Card,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Text("AI Voice Character", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Surface(
+                        onClick = onTestVoice,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Column {
-                                Text(cred.provider.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                Text(cred.accountLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Test Voice", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "Aria" to "Female",
+                        "Leo" to "Male",
+                        "Nova" to "Bright",
+                        "Kai" to "Deep",
+                    ).forEach { (preset, tag) ->
+                        val active = voicePreset == preset
+                        Surface(
+                            onClick = { onChangeVoicePreset(preset) },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                            ) {
+                                Text(
+                                    text = preset,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = tag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
-                        Text(
-                            text = if (cred.isConnected) "Connected" else "Configure",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (cred.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    }
+                }
+            } else if (category == "accounts") {
+                manifest.providers.forEach { cred ->
+                    Surface(
+                        onClick = { onRequestToken(cred.provider) },
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Column {
+                                    Text(cred.provider.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(cred.accountLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            Text(
+                                text = if (cred.isConnected) "Connected" else "Configure",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (cred.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsCategoryRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1721,28 +1891,32 @@ private fun ModelPickerSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text("Models & Thinking Level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf("Auto", "Low", "Medium", "High", "Max").forEach { level ->
-                    val active = level == reasoningLevel
-                    Surface(
-                        onClick = { onSelectReasoning(level) },
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = level,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        )
+            val modelVariants = selected?.variants.orEmpty()
+            if (modelVariants.isNotEmpty()) {
+                val levels = listOf("Auto") + modelVariants
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    levels.forEach { level ->
+                        val active = level == reasoningLevel
+                        Surface(
+                            onClick = { onSelectReasoning(level) },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = level,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            )
+                        }
                     }
                 }
             }
