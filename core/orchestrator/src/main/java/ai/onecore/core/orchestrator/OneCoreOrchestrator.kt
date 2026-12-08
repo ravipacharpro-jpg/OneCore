@@ -397,7 +397,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             } else {
                 silentPolls++
             }
-            for (i in 0 until arr.length()) {
+            var latestText = ""
+            var latestCompletedAt = 0L
+            var hasLatestAssistant = false
+            val allToolSteps = mutableListOf<AgentStep>()
+            for (i in (arr.length() - 1) downTo 0) {
                 val msg = arr.optJSONObject(i) ?: continue
                 val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
                 if (roleOrType != "assistant") continue
@@ -408,7 +412,6 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
-                val toolSteps = mutableListOf<AgentStep>()
                 for (j in 0 until parts.length()) {
                     val p = parts.optJSONObject(j) ?: continue
                     val pType = p.optString("type").lowercase()
@@ -423,7 +426,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             ?: inputObj?.optString("pattern")?.ifBlank { null }
                             ?: p.optString("title").ifBlank { p.optString("command") }
                             ?: ""
-                        val stepState = if (statusStr == "completed") TaskStepState.COMPLETED else TaskStepState.RUNNING
+                        val stepState = if (statusStr == "completed" || statusStr == "error") TaskStepState.COMPLETED else TaskStepState.RUNNING
                         val stepId = p.optString("callID").ifBlank { "${msgId}_$j" }
                         val step = AgentStep(
                             id = stepId,
@@ -431,7 +434,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             detail = cleanDetail.ifBlank { if (stepState == TaskStepState.COMPLETED) "Done" else "Running..." },
                             state = stepState,
                         )
-                        toolSteps.add(step)
+                        allToolSteps.add(step)
                         val sig = "$stepState:${step.detail}"
                         if (emittedSteps[stepId] != sig) {
                             emittedSteps[stepId] = sig
@@ -444,22 +447,28 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     val t = p.optString("text").ifBlank { p.optString("content") }
                     if (t.isNotBlank()) textBuf.append(t)
                 }
-                val finalText = textBuf.toString().trim()
-                if (finalText.isNotBlank()) {
-                    if (finalText != lastStreamed) {
-                        lastStreamed = finalText
-                        stablePolls = 0
-                        silentPolls = 0
-                        onDelta(finalText)
-                    } else {
-                        stablePolls++
-                    }
-                    if (sessionIdle || completedAt > 0L || stablePolls >= 5) {
-                        return@runCatching LocalOpenCodeOutcome(
-                            text = finalText,
-                            toolSteps = toolSteps,
-                        )
-                    }
+                hasLatestAssistant = true
+                latestCompletedAt = completedAt
+                val t = textBuf.toString().trim()
+                if (t.isNotBlank()) latestText = t
+            }
+            val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
+            if (hasLatestAssistant && latestText.isNotBlank()) {
+                if (latestText != lastStreamed) {
+                    lastStreamed = latestText
+                    stablePolls = 0
+                    silentPolls = 0
+                    onDelta(latestText)
+                } else {
+                    stablePolls++
+                }
+                val finishedCleanly = (sessionIdle && !anyRunningTool) ||
+                    (latestCompletedAt > 0L && !anyRunningTool && stablePolls >= 8)
+                if (finishedCleanly) {
+                    return@runCatching LocalOpenCodeOutcome(
+                        text = latestText,
+                        toolSteps = allToolSteps,
+                    )
                 }
             }
         }

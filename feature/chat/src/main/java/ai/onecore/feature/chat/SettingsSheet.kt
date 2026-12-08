@@ -297,7 +297,11 @@ fun SettingsSheet(
                 }
 
                 "adb" -> {
-                    WirelessAdbSection()
+                    WirelessAdbSection(
+                        adbInfo = moduleInfos.firstOrNull { it.module == ManagedModuleId.ADB_TOOLS },
+                        onInstallAdb = { onInstallOrUpdateModule(ManagedModuleId.ADB_TOOLS) },
+                        onDeleteAdb = { onDeleteModule(ManagedModuleId.ADB_TOOLS) },
+                    )
                 }
 
                 "mcp" -> {
@@ -535,19 +539,63 @@ private fun SettingsGroupRow(
 }
 
 @Composable
-private fun WirelessAdbSection() {
+private fun WirelessAdbSection(
+    adbInfo: ManagedModuleInfo?,
+    onInstallAdb: () -> Unit,
+    onDeleteAdb: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pairCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    val adbBin = remember { File(context.filesDir, "onecore-usr/bin/adb") }
-    val bashBin = remember { File(context.filesDir, "onecore-usr/bin/bash") }
-    val usrDir = remember { File(context.filesDir, "onecore-usr") }
-    val homeDir = remember { File(context.filesDir, "onecore-home") }
-    var adbInstalled by remember { mutableStateOf(adbBin.exists()) }
-    var installNote by remember { mutableStateOf<String?>(null) }
+    val adbInstalled = adbInfo?.state is ModuleInstallState.Installed
     val pairStatus by OneCoreAdbPairManager.status.collectAsState()
     val pairTarget by OneCoreAdbPairManager.discoveredPairingTarget.collectAsState()
+
+    if (adbInfo != null) {
+        val verText = when (val s = adbInfo.state) {
+            is ModuleInstallState.Installed -> if (s.updateVersion != null) "${s.version} -> ${s.updateVersion}" else s.version
+            is ModuleInstallState.Downloading -> "Downloading ${(s.progress * 100).toInt()}%"
+            is ModuleInstallState.Installing -> "Installing..."
+            is ModuleInstallState.Failed -> s.reason
+            ModuleInstallState.NotInstalled -> adbInfo.module.subtitle
+        }
+        Surface(
+            shape = OneCoreTokens.Radii.Card,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(adbInfo.module.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val st = adbInfo.state
+                if (st is ModuleInstallState.Installed && st.updateVersion == null) {
+                    Surface(
+                        onClick = onDeleteAdb,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    ) {
+                        Text(
+                            text = "Delete",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                } else {
+                    ModuleStateBadge(info = adbInfo, onClick = onInstallAdb)
+                }
+            }
+        }
+    }
 
     Surface(
         shape = OneCoreTokens.Radii.Card,
@@ -560,79 +608,12 @@ private fun WirelessAdbSection() {
                 text = if (adbInstalled) {
                     "No IP or port typing needed. Tap Start Pairing Notification, open Wireless Debugging -> Pair device with pairing code, and enter the 6-digit code right in the notification."
                 } else {
-                    "ADB tools are not installed in LINUX_ENV yet. Tap Install ADB Tools below (~15 MB)."
+                    "Install ADB Tools above first, then tap Start Pairing Notification to pair using only your 6-digit code."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!adbInstalled) {
-                Surface(
-                    onClick = {
-                        if (!busy) {
-                            if (!bashBin.exists()) {
-                                installNote = "Install Linux Environment in Modules & Runtimes first."
-                                return@Surface
-                            }
-                            busy = true
-                            installNote = "Installing android-tools..."
-                            scope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
-                                        File(usrDir, "var/cache/apt/archives/partial").mkdirs()
-                                        File(usrDir, "var/lib/apt/lists/partial").mkdirs()
-                                        val aptEtc = File(usrDir, "etc/apt")
-                                        val relocateFiles = buildList {
-                                            add(File(aptEtc, "sources.list"))
-                                            File(aptEtc, "sources.list.d").listFiles()?.let { addAll(it) }
-                                        }
-                                        relocateFiles.forEach { f ->
-                                            if (f.exists() && f.isFile) {
-                                                val txt = f.readText()
-                                                if (txt.contains("/data/data/com.termux/files/usr")) {
-                                                    f.writeText(txt.replace("/data/data/com.termux/files/usr", usrDir.absolutePath))
-                                                }
-                                            }
-                                        }
-                                        val certFile = File(usrDir, "etc/tls/cert.pem")
-                                        val caOpt = if (certFile.exists()) " -o Acquire::https::CaInfo=${certFile.absolutePath}" else ""
-                                        val aptOpts = "-o Dir=${usrDir.absolutePath} -o Dir::State=${usrDir.absolutePath}/var/lib/apt -o Dir::Cache=${usrDir.absolutePath}/var/cache/apt -o Dir::Etc=${aptEtc.absolutePath} -o Dir::Bin::dpkg=${usrDir.absolutePath}/bin/dpkg -o DPkg::Options::=--admindir=${usrDir.absolutePath}/var/lib/dpkg$caOpt"
-                                        val cmd = "apt-get $aptOpts update && apt-get $aptOpts install -y android-tools"
-                                        val pb = ProcessBuilder(bashBin.absolutePath, "-c", cmd)
-                                        val env = pb.environment()
-                                        env["HOME"] = homeDir.absolutePath
-                                        env["PREFIX"] = usrDir.absolutePath
-                                        env["TMPDIR"] = tmpDir.absolutePath
-                                        env["DEBIAN_FRONTEND"] = "noninteractive"
-                                        if (certFile.exists()) env["SSL_CERT_FILE"] = certFile.absolutePath
-                                        env["PATH"] = "${usrDir.absolutePath}/bin:/system/bin"
-                                        env["LD_LIBRARY_PATH"] = "${usrDir.absolutePath}/lib"
-                                        val execLib = File(usrDir, "lib/libtermux-exec.so")
-                                        if (execLib.exists()) env["LD_PRELOAD"] = execLib.absolutePath
-                                        pb.redirectErrorStream(true)
-                                        val p = pb.start()
-                                        val out = p.inputStream.bufferedReader().readText().trim()
-                                        val code = p.waitFor()
-                                        if (code == 0 || adbBin.exists()) "ADB tools installed." else out.takeLast(260).ifBlank { "Install failed (exit $code)" }
-                                    }.getOrElse { it.message ?: "Install failed" }
-                                }
-                                adbInstalled = adbBin.exists()
-                                installNote = result
-                                busy = false
-                            }
-                        }
-                    },
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = MaterialTheme.colorScheme.primary,
-                ) {
-                    Text(
-                        text = if (busy) "Installing..." else "Install ADB Tools",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    )
-                }
-            } else {
+            if (adbInstalled) {
                 Surface(
                     onClick = {
                         OneCoreAdbPairManager.startDiscoveryAndNotification(context)
@@ -675,7 +656,7 @@ private fun WirelessAdbSection() {
                 }
             }
             Text(
-                text = installNote ?: pairStatus,
+                text = pairStatus,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (pairTarget != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -847,28 +828,60 @@ private fun McpServersSection() {
         }
     }
 
+    val builtInPresets = remember {
+        listOf(
+            Triple("obscura-browser", "Browser Automation (Obscura)", "obscura --mcp"),
+            Triple("craft-anything", "Craft Anything (Reverse Engineering)", "craft-plus --mcp"),
+            Triple("ghidra-arm64", "Ghidra ARM64 (Decompiler)", "analyzeHeadless"),
+            Triple("web-fetch", "Web Fetch (Live URLs)", "npx -y @modelcontextprotocol/server-fetch"),
+            Triple("github", "GitHub (Repos & Issues)", "npx -y @modelcontextprotocol/server-github"),
+        )
+    }
+
+    SettingsSectionGroup(title = "BUILT-IN MCP SERVERS") {
+        builtInPresets.forEachIndexed { idx, (key, title, cmd) ->
+            val current = servers[key]
+            val isEnabled = current?.second == true
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text(cmd, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = isEnabled,
+                    onCheckedChange = { checked ->
+                        if (checked) {
+                            saveEntry(key, cmd, false, true)
+                        } else if (current != null) {
+                            saveEntry(key, current.first, false, false)
+                        }
+                    },
+                )
+            }
+            if (idx < builtInPresets.lastIndex) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 14.dp))
+            }
+        }
+    }
+
     Surface(
         shape = OneCoreTokens.Radii.Card,
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("OpenCode MCP Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Custom MCP Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
-                text = "File access, bash terminal, and web fetch are built into OpenCode. Add extra MCP servers here (stored in ~/.config/opencode/opencode.json).",
+                text = "File access, bash terminal, and web fetch are built into OpenCode. Toggle built-in MCPs above or add custom servers below.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { saveEntry("fetch", "npx -y @modelcontextprotocol/server-fetch", false, true) },
-                    shape = OneCoreTokens.Radii.Pill,
-                ) { Text("+ Web Fetch") }
-                OutlinedButton(
-                    onClick = { saveEntry("github", "npx -y @modelcontextprotocol/server-github", false, true) },
-                    shape = OneCoreTokens.Radii.Pill,
-                ) { Text("+ GitHub") }
-            }
             if (servers.isEmpty()) {
                 Text("No custom MCP servers configured yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {

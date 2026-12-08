@@ -26,6 +26,7 @@ enum class ManagedModuleId(
     LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", null),
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent", "anomalyco/opencode"),
     OBSCURA("obscura", "Obscura Browser", "Headless Rust agent browser", "h4ckf0r0day/obscura"),
+    ADB_TOOLS("adb_tools", "ADB Tools", "Wireless ADB & device control", null),
 }
 
 sealed interface ModuleInstallState {
@@ -83,11 +84,13 @@ class ModuleManager(
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
             ManagedModuleId.OBSCURA -> File(bridge.prefixDir, "bin/obscura").exists()
+            ManagedModuleId.ADB_TOOLS -> File(bridge.prefixDir, "bin/adb").exists()
         }
         val installedVer = prefs.getString("ver_${mod.id}", null) ?: when {
             mod == ManagedModuleId.LINUX_ENV && binaryPresent -> "termux-bootstrap"
             mod == ManagedModuleId.OPENCODE && binaryPresent -> "opencode-cli"
             mod == ManagedModuleId.OBSCURA && binaryPresent -> "v0.2.8"
+            mod == ManagedModuleId.ADB_TOOLS && binaryPresent -> "android-tools"
             else -> null
         }
         val pendingUpdate = if (mod.githubRepo == null) {
@@ -147,6 +150,10 @@ class ModuleManager(
 
             if (mod == ManagedModuleId.OBSCURA) {
                 installObscura()
+                return@launch
+            }
+            if (mod == ManagedModuleId.ADB_TOOLS) {
+                installAdbTools()
                 return@launch
             }
 
@@ -271,10 +278,134 @@ class ModuleManager(
                     File(bridge.prefixDir, "bin/obscura").delete()
                     File(bridge.homeDir, ".obscura").deleteRecursively()
                 }
+                ManagedModuleId.ADB_TOOLS -> {
+                    File(bridge.prefixDir, "bin/adb").delete()
+                }
             }
             File(rootDir, mod.id).deleteRecursively()
             prefs.edit().remove("ver_${mod.id}").remove("upd_${mod.id}").apply()
             setState(mod, ModuleInstallState.NotInstalled)
+        }
+    }
+
+    private fun installAdbTools(): Boolean {
+        val usrDir = bridge.prefixDir
+        val bashBin = File(usrDir, "bin/bash")
+        if (!bashBin.exists()) {
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("Install Linux Environment first."))
+            return false
+        }
+        setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Downloading(0.10f))
+        relocateLinuxEnvConfigs()
+        val adbBin = File(usrDir, "bin/adb")
+        val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
+
+        val pkgIndex = runCatching {
+            val conn = (URL("https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 30000
+                setRequestProperty("User-Agent", "OneCore-Android")
+            }
+            if (conn.responseCode !in 200..299) error("Packages HTTP ${conn.responseCode}")
+            conn.inputStream.bufferedReader().use { it.readText() }
+        }.getOrElse { err ->
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("Index fetch failed: ${err.message}"))
+            return false
+        }
+
+        val filenameMap = HashMap<String, String>()
+        val depsMap = HashMap<String, List<String>>()
+        pkgIndex.split("\n\n").forEach { block ->
+            var pkgName = ""
+            var fileRel = ""
+            var deps = emptyList<String>()
+            block.lineSequence().forEach { line ->
+                when {
+                    line.startsWith("Package: ") -> pkgName = line.removePrefix("Package: ").trim()
+                    line.startsWith("Filename: ") -> fileRel = line.removePrefix("Filename: ").trim()
+                    line.startsWith("Depends: ") -> {
+                        deps = line.removePrefix("Depends: ")
+                            .split(",")
+                            .map { it.trim().substringBefore(" ").substringBefore("(").trim() }
+                            .filter { it.isNotBlank() }
+                    }
+                }
+            }
+            if (pkgName.isNotEmpty() && fileRel.isNotEmpty()) {
+                filenameMap[pkgName] = fileRel
+                depsMap[pkgName] = deps
+            }
+        }
+
+        val queue = ArrayDeque<String>()
+        val toInstall = linkedSetOf<String>()
+        queue.add("android-tools")
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            if (cur in toInstall || !filenameMap.containsKey(cur)) continue
+            toInstall.add(cur)
+            depsMap[cur].orEmpty().forEach { dep ->
+                if (dep !in toInstall && filenameMap.containsKey(dep)) {
+                    queue.add(dep)
+                }
+            }
+        }
+
+        if ("android-tools" !in toInstall) {
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("android-tools not found in Termux index."))
+            return false
+        }
+
+        val totalPkgs = toInstall.size.coerceAtLeast(1)
+        var doneCount = 0
+        for (pkg in toInstall) {
+            val rel = filenameMap[pkg] ?: continue
+            val debFile = File(tmpDir, "${pkg}.deb")
+            val ok = downloadWithProgress("https://packages.termux.dev/apt/termux-main/$rel", debFile) { p ->
+                val overall = (doneCount + p) / totalPkgs.toFloat()
+                setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Downloading(overall.coerceIn(0.1f, 0.95f)))
+            }
+            if (!ok) {
+                setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("Failed downloading $pkg"))
+                return false
+            }
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Installing)
+            val extractDir = File(tmpDir, "unpack_$pkg").apply { deleteRecursively(); mkdirs() }
+            val unpackCmd = "cd '${extractDir.absolutePath}' && '${usrDir.absolutePath}/bin/dpkg-deb' -x '${debFile.absolutePath}' '${extractDir.absolutePath}' && if [ -d '${extractDir.absolutePath}/data/data/com.termux/files/usr' ]; then cp -af '${extractDir.absolutePath}/data/data/com.termux/files/usr/.' '${usrDir.absolutePath}/'; fi"
+            val pb = ProcessBuilder(bashBin.absolutePath, "-c", unpackCmd)
+            pb.environment().apply {
+                put("HOME", bridge.homeDir.absolutePath)
+                put("PREFIX", usrDir.absolutePath)
+                put("TMPDIR", tmpDir.absolutePath)
+                put("PATH", "${usrDir.absolutePath}/bin:/system/bin")
+                put("LD_LIBRARY_PATH", "${usrDir.absolutePath}/lib")
+            }
+            pb.redirectErrorStream(true)
+            val exitCode = runCatching {
+                val proc = pb.start()
+                proc.inputStream.bufferedReader().readText()
+                proc.waitFor()
+            }.getOrDefault(-1)
+            debFile.delete()
+            extractDir.deleteRecursively()
+            if (exitCode != 0 && pkg == "android-tools") {
+                setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("Unpack failed for $pkg (exit $exitCode)"))
+                return false
+            }
+            doneCount++
+        }
+
+        adbBin.setExecutable(true, false)
+        return if (adbBin.exists()) {
+            prefs.edit()
+                .putString("ver_${ManagedModuleId.ADB_TOOLS.id}", "android-tools")
+                .remove("upd_${ManagedModuleId.ADB_TOOLS.id}")
+                .apply()
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Installed(version = "android-tools", updateVersion = null))
+            true
+        } else {
+            setState(ManagedModuleId.ADB_TOOLS, ModuleInstallState.Failed("adb binary missing after unpack."))
+            false
         }
     }
 
