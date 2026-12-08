@@ -170,15 +170,25 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     if (issueMatch != null) {
                         val issueTitle = issueMatch.groupValues[1].trim()
                         val issueBody = issueMatch.groupValues[2].trim()
-                        if (!ghTok.isNullOrBlank()) {
-                            val issueUrl = postGitHubIssue(ghTok, issueTitle, issueBody)
-                            if (!issueUrl.isNullOrBlank()) {
+                        val normalizedTitle = issueTitle.lowercase()
+                        if (!reportedIssueTitles.contains(normalizedTitle)) {
+                            if (!ghTok.isNullOrBlank()) {
+                                val (issueUrl, errReason) = postGitHubIssue(ghTok, issueTitle, issueBody)
+                                if (!issueUrl.isNullOrBlank()) {
+                                    reportedIssueTitles.add(normalizedTitle)
+                                    finalText = finalText.replace(issueMatch.value, "").trimEnd() +
+                                        "\n\nReported on GitHub: [$issueTitle]($issueUrl)"
+                                } else {
+                                    finalText = finalText.replace(issueMatch.value, "").trimEnd() +
+                                        "\n\nNote: Could not submit GitHub issue (${errReason ?: "unknown error"}). Please check or reconnect GitHub in Settings."
+                                }
+                            } else {
                                 finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                    "\n\nReported on GitHub: [$issueTitle]($issueUrl)"
+                                    "\n\nNote: GitHub is not connected yet — please connect GitHub in Settings first so I can submit this issue."
                             }
                         } else {
                             finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                "\n\nNote: GitHub is not connected yet — please connect GitHub in Settings first so I can submit this issue."
+                                "\n\nNote: Issue \"$issueTitle\" was already reported in this session."
                         }
                     }
                     emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = finalText, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
@@ -332,7 +342,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
     }
 
-    private fun postGitHubIssue(token: String, title: String, body: String): String? = runCatching {
+    private val reportedIssueTitles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+    private fun postGitHubIssue(token: String, title: String, body: String): Pair<String?, String?> = try {
         val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/OneCore/issues").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
@@ -345,10 +357,17 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
         val payload = JSONObject().put("title", title).put("body", body)
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        if (conn.responseCode !in 200..299) return@runCatching null
-        val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        resp.optString("html_url").takeIf { it.isNotBlank() }
-    }.getOrNull()
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            null to if (code == 401 || code == 403) "GitHub token expired or unauthorized ($code)" else "HTTP $code"
+        } else {
+            val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+            val url = resp.optString("html_url").takeIf { it.isNotBlank() }
+            if (url != null) url to null else null to "empty response URL"
+        }
+    } catch (err: Throwable) {
+        null to (err.message ?: "network error")
+    }
 
     private fun buildLiveRuntimeContext(
         bridge: BridgeProcessManager,

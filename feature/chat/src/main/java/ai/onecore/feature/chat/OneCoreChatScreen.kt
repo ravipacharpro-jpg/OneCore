@@ -581,8 +581,12 @@ fun OneCoreChatScreen(
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty() && !listState.isScrollInProgress) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val nearBottom = total <= 2 || lastVisible >= (total - 3).coerceAtLeast(0)
+            val userJustSent = messages.lastOrNull()?.isUser == true
+            if (total > 0 && (nearBottom || userJustSent)) {
                 listState.animateScrollToItem(total - 1, 100_000)
             }
         }
@@ -993,9 +997,11 @@ fun OneCoreChatScreen(
                     )
                 } else {
                     val baseDensity = LocalDensity.current
+                    val showJumpToBottom by remember { androidx.compose.runtime.derivedStateOf { listState.canScrollForward } }
                     CompositionLocalProvider(
                         LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * chatFontScale)
                     ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
@@ -1195,6 +1201,41 @@ fun OneCoreChatScreen(
                             }
                         }
                         }
+                        AnimatedVisibility(
+                            visible = showJumpToBottom && messages.isNotEmpty(),
+                            enter = androidx.compose.animation.fadeIn(),
+                            exit = androidx.compose.animation.fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 16.dp, bottom = 14.dp),
+                        ) {
+                            Surface(
+                                onClick = {
+                                    scope.launch {
+                                        val total = listState.layoutInfo.totalItemsCount
+                                        if (total > 0) {
+                                            listState.animateScrollToItem(total - 1, 100_000)
+                                        }
+                                    }
+                                },
+                                shape = OneCoreTokens.Radii.Pill,
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 4.dp,
+                                shadowElevation = 6.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "Jump to latest",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                        }
                     }
                 }
             }
@@ -1242,8 +1283,15 @@ fun OneCoreChatScreen(
                     if (rel != null) {
                         showSettingsSheet = false
                         availableAppUpdate = rel
+                    } else {
+                        android.widget.Toast.makeText(context, "OneCore is up to date", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
+            },
+            onRestartBridge = {
+                bridge.restartOpenCodeAsync()
+                showSettingsSheet = false
+                android.widget.Toast.makeText(context, "Restarting OpenCode bridge...", android.widget.Toast.LENGTH_SHORT).show()
             },
             onTestVoice = {
                 val sample = if (selectedVoiceName in hiInVoices) {
@@ -1439,71 +1487,14 @@ fun OneCoreChatScreen(
         )
     }
     availableAppUpdate?.let { release ->
-        AlertDialog(
-            onDismissRequest = {
-                if (updateDownloadPct == null) {
-                    uiPrefs.edit().putLong("dismissed_update_at", release.publishedAtMs).apply()
-                    availableAppUpdate = null
-                }
-            },
-            title = { Text(release.title) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = release.notes.ifBlank { "A new build from main is ready to install." },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    updateDownloadPct?.let { pct ->
-                        LinearProgressIndicator(
-                            progress = { pct / 100f },
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Text("Downloading update: $pct%", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = updateDownloadPct == null,
-                    onClick = {
-                        updateDownloadPct = 0
-                        scope.launch {
-                            val apkFile = OneCoreAppUpdater.downloadApk(context, release) { pct ->
-                                updateDownloadPct = pct
-                            }
-                            if (apkFile != null && apkFile.exists()) {
-                                runCatching {
-                                    val uri = androidx.core.content.FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        apkFile,
-                                    )
-                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, "application/vnd.android.package-archive")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(installIntent)
-                                }
-                            }
-                            updateDownloadPct = null
-                            availableAppUpdate = null
-                        }
-                    },
-                ) {
-                    Text(if (updateDownloadPct == null) "Download & Install" else "Downloading...")
-                }
-            },
-            dismissButton = {
-                if (updateDownloadPct == null) {
-                    TextButton(
-                        onClick = {
-                            uiPrefs.edit().putLong("dismissed_update_at", release.publishedAtMs).apply()
-                            availableAppUpdate = null
-                        },
-                    ) { Text("Later") }
-                }
-            },
+        AppUpdateDialog(
+            release = release,
+            context = context,
+            scope = scope,
+            uiPrefs = uiPrefs,
+            downloadPct = updateDownloadPct,
+            onDownloadPctChange = { updateDownloadPct = it },
+            onDismiss = { availableAppUpdate = null },
         )
     }
 }

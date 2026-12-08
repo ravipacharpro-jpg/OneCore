@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -101,6 +102,7 @@ fun SettingsSheet(
     onChangeAgentAccessMode: (String) -> Unit,
     onTestVoice: () -> Unit,
     onCheckAppUpdate: () -> Unit = {},
+    onRestartBridge: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit,
     onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
     onDeleteModule: (ManagedModuleId) -> Unit,
@@ -198,6 +200,15 @@ fun SettingsSheet(
                             title = "Wireless Debugging (ADB)",
                             subtitle = "Pair & connect device over Wi-Fi",
                             onClick = { category = "adb" },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.Refresh,
+                            badgeColor = Color(0xFFFF9F0A),
+                            title = "Restart Bridge",
+                            subtitle = "Restart OpenCode runtime if stuck",
+                            showChevron = false,
+                            onClick = onRestartBridge,
                         )
                     }
 
