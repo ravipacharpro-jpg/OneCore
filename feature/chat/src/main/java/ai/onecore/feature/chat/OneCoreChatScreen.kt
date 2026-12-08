@@ -507,8 +507,8 @@ fun OneCoreChatScreen(
         isRunning = false
     }
 
-    fun dispatchPrompt(text: String) {
-        if (text.isEmpty() || isRunning) return
+    fun dispatchPrompt(promptToAgent: String, displayPrompt: String = promptToAgent) {
+        if (promptToAgent.isEmpty() || isRunning) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val editIdx = editingIndex
         if (editIdx != null && editIdx in messages.indices) {
@@ -517,7 +517,7 @@ fun OneCoreChatScreen(
             }
             editingIndex = null
         }
-        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = text))
+        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt))
         liveSteps.clear()
         streamingText = ""
         activeRemoteSessionId = null
@@ -525,7 +525,7 @@ fun OneCoreChatScreen(
         val sessionIdForRun = currentSessionId
         activeRunJob = scope.launch {
             resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-            orchestrator.dispatch(activeAgent, text, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
+            orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
                 when (event) {
                     is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
                     is OrchestratorEvent.StepUpdate -> {
@@ -557,6 +557,18 @@ fun OneCoreChatScreen(
         }
     }
 
+    fun truncateFileName(name: String, maxLen: Int = 22): String {
+        if (name.length <= maxLen) return name
+        val dot = name.lastIndexOf('.')
+        return if (dot in 1 until name.length - 1 && name.length - dot <= 6) {
+            val ext = name.substring(dot)
+            val keep = (maxLen - ext.length - 3).coerceAtLeast(4)
+            "${name.take(keep)}...$ext"
+        } else {
+            "${name.take(maxLen - 3)}..."
+        }
+    }
+
     fun sendCurrentMessage() {
         val rawText = input.text.trim()
         if ((rawText.isEmpty() && attachedFiles.isEmpty()) || isRunning) return
@@ -569,7 +581,13 @@ fun OneCoreChatScreen(
             val header = files.joinToString("\n") { "[Attached ${it.mimeType}: ${it.localPath}]" }
             if (rawText.isEmpty()) "Analyze the attached files:\n$header" else "$header\n\n$rawText"
         }
-        dispatchPrompt(fullPrompt)
+        val displayPrompt = if (files.isEmpty()) {
+            rawText
+        } else {
+            val shortNames = files.joinToString(", ") { truncateFileName(it.name) }
+            if (rawText.isEmpty()) "Attached: $shortNames" else "Attached: $shortNames\n$rawText"
+        }
+        dispatchPrompt(fullPrompt, displayPrompt)
     }
 
     ModalNavigationDrawer(
@@ -1149,7 +1167,13 @@ private fun OneCoreComposer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Text(f.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                Text(
+                                    text = f.name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 150.dp),
+                                )
                                 Icon(
                                     Icons.Rounded.Close,
                                     contentDescription = "Remove attachment",

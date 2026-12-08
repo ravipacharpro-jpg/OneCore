@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,24 +75,7 @@ fun WorkspaceSetupSheet(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var refreshTick by remember { mutableIntStateOf(0) }
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    val permLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { refreshTick++ }
-
-    val hasStorage = remember(refreshTick) { hasStorageAccess(context) }
-    val hasNotifications = remember(refreshTick) { hasNotificationAccess(context) }
-    val hasBattery = remember(refreshTick) { isIgnoringBattery(context) }
+    val hasStorage = remember(moduleInfos) { hasStorageAccess(context) }
 
     val coreModules = remember(moduleInfos) {
         moduleInfos.filter {
@@ -135,80 +119,7 @@ fun WorkspaceSetupSheet(
             }
 
             Text("Permissions", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-            PermissionRow(
-                icon = Icons.Rounded.FolderOpen,
-                title = "Files & Projects",
-                subtitle = "Read and edit code workspaces on device storage",
-                granted = hasStorage,
-                onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:${context.packageName}"),
-                        )
-                        runCatching { context.startActivity(intent) }.onFailure {
-                            runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-                        }
-                    } else {
-                        permLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.READ_EXTERNAL_STORAGE,
-                                Manifest.permission.WRITE_EXTERNAL_STORAGE,
-                            )
-                        )
-                    }
-                },
-            )
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                PermissionRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    title = "Background Alerts",
-                    subtitle = "Show progress while downloading Linux tools & models",
-                    granted = hasNotifications,
-                    onClick = {
-                        ensureNotificationChannel(context)
-                        if (context.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.TIRAMISU) {
-                            permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
-                        } else {
-                            val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            val fallback = Intent(
-                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                Uri.parse("package:${context.packageName}"),
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { context.startActivity(notifIntent) }
-                                .onFailure { runCatching { context.startActivity(fallback) } }
-                        }
-                    },
-                )
-            }
-
-            PermissionRow(
-                icon = Icons.Rounded.BatteryChargingFull,
-                title = "Unrestricted Background",
-                subtitle = "Keep local AI bridge active during long coding runs",
-                granted = hasBattery,
-                onClick = {
-                    val direct = Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:${context.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    val appDetails = Intent(
-                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                        Uri.parse("package:${context.packageName}"),
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(direct) }
-                        .onFailure {
-                            runCatching { context.startActivity(listIntent) }
-                                .onFailure { runCatching { context.startActivity(appDetails) } }
-                        }
-                },
-            )
+            PermissionsListSection()
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -261,6 +172,117 @@ fun WorkspaceSetupSheet(
 
             Spacer(modifier = Modifier.height(6.dp))
         }
+    }
+}
+
+@SuppressLint("BatteryLife")
+@Composable
+fun PermissionsListSection() {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { refreshTick++ }
+
+    val hasStorage = remember(refreshTick) { hasStorageAccess(context) }
+    val hasNotifications = remember(refreshTick) { hasNotificationAccess(context) }
+    val hasMic = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasBattery = remember(refreshTick) { isIgnoringBattery(context) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PermissionRow(
+            icon = Icons.Rounded.FolderOpen,
+            title = "Files & Projects",
+            subtitle = "Read and edit code workspaces on device storage",
+            granted = hasStorage,
+            onClick = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    runCatching { context.startActivity(intent) }.onFailure {
+                        runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+                    }
+                } else {
+                    permLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                        )
+                    )
+                }
+            },
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            PermissionRow(
+                icon = Icons.Rounded.NotificationsActive,
+                title = "Background Alerts",
+                subtitle = "Show progress while downloading Linux tools & models",
+                granted = hasNotifications,
+                onClick = {
+                    ensureNotificationChannel(context)
+                    if (context.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.TIRAMISU) {
+                        permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                    } else {
+                        val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        val fallback = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}"),
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { context.startActivity(notifIntent) }
+                            .onFailure { runCatching { context.startActivity(fallback) } }
+                    }
+                },
+            )
+        }
+
+        PermissionRow(
+            icon = Icons.Rounded.Mic,
+            title = "Voice Input (Microphone)",
+            subtitle = "Inline speech-to-text typing without system popups",
+            granted = hasMic,
+            onClick = { permLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+        )
+
+        PermissionRow(
+            icon = Icons.Rounded.BatteryChargingFull,
+            title = "Unrestricted Background",
+            subtitle = "Keep local AI bridge active during long coding runs",
+            granted = hasBattery,
+            onClick = {
+                val direct = Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val appDetails = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(direct) }
+                    .onFailure {
+                        runCatching { context.startActivity(listIntent) }
+                            .onFailure { runCatching { context.startActivity(appDetails) } }
+                    }
+            },
+        )
     }
 }
 

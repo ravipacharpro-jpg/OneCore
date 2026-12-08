@@ -106,7 +106,8 @@ fun SettingsSheet(
                     Text(
                         text = when (category) {
                             "modules" -> "Modules & Runtimes"
-                            "accounts" -> "Accounts & Integrations"
+                            "permissions" -> "Permissions"
+                            "accounts" -> "Token Vault"
                             "voice" -> "Voice & Appearance"
                             else -> "Settings"
                         },
@@ -147,9 +148,9 @@ fun SettingsSheet(
                         SettingsGroupRow(
                             icon = Icons.Rounded.Security,
                             badgeColor = Color(0xFF0A84FF),
-                            title = "Permissions & Setup",
+                            title = "Permissions",
                             subtitle = "Storage, Alerts, Mic & Battery",
-                            onClick = onOpenSetup,
+                            onClick = { category = "permissions" },
                         )
                     }
 
@@ -199,6 +200,10 @@ fun SettingsSheet(
                             onClick = {},
                         )
                     }
+                }
+
+                "permissions" -> {
+                    PermissionsListSection()
                 }
 
                 "modules" -> {
