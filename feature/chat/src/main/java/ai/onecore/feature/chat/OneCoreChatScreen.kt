@@ -250,7 +250,7 @@ fun OneCoreChatScreen(
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
-    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Aria") ?: "Aria") }
+    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Aarav") ?: "Aarav") }
 
     LaunchedEffect(Unit) {
         val savedId = uiPrefs.getString("sel_model_id", null)
@@ -467,38 +467,46 @@ fun OneCoreChatScreen(
             .trim()
         if (clean.isBlank()) return
         speakingMessageId = messageId
-        val localVoices = runCatching {
-            val lang = java.util.Locale.getDefault().language
+        val hasHindi = Regex("[\\u0900-\\u097F]").containsMatchIn(clean)
+        val targetLocale = when {
+            hasHindi -> java.util.Locale("hi", "IN")
+            voicePreset == "Clara" -> java.util.Locale.US
+            voicePreset == "Rohan" -> java.util.Locale("en", "IN")
+            else -> java.util.Locale("en", "IN")
+        }
+        runCatching { tts.language = targetLocale }
+
+        val bestVoices = runCatching {
             tts.voices
-                ?.filter { !it.isNetworkConnectionRequired && (it.locale.language == lang || it.locale.language == "en") }
-                ?.sortedBy { it.name }
+                ?.filter { !it.isNetworkConnectionRequired && it.locale.language == targetLocale.language }
+                ?.sortedByDescending { it.quality }
                 .orEmpty()
         }.getOrDefault(emptyList())
 
         fun pickVoice(index: Int): android.speech.tts.Voice? =
-            if (localVoices.isNotEmpty()) localVoices[index % localVoices.size] else null
+            if (bestVoices.isNotEmpty()) bestVoices[index % bestVoices.size] else null
 
         when (voicePreset) {
-            "Leo" -> {
+            "Ananya" -> {
                 pickVoice(1)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(0.96f)
-                tts.setPitch(0.76f)
+                tts.setSpeechRate(0.98f)
+                tts.setPitch(1.03f)
             }
-            "Nova" -> {
-                pickVoice(2)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(1.08f)
-                tts.setPitch(1.14f)
+            "Rohan" -> {
+                pickVoice(0)?.let { runCatching { tts.voice = it } }
+                tts.setSpeechRate(0.98f)
+                tts.setPitch(0.98f)
             }
-            "Kai" -> {
-                pickVoice(3)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(1.06f)
-                tts.setPitch(0.84f)
+            "Clara" -> {
+                pickVoice(0)?.let { runCatching { tts.voice = it } }
+                tts.setSpeechRate(0.97f)
+                tts.setPitch(1.02f)
             }
             else -> {
-                // Aria (Female / Warm)
+                // Aarav (Hindi + EN · Natural)
                 pickVoice(0)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(1.0f)
-                tts.setPitch(1.18f)
+                tts.setSpeechRate(0.96f)
+                tts.setPitch(0.98f)
             }
         }
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
@@ -718,33 +726,6 @@ fun OneCoreChatScreen(
                                 },
                             )
                         }
-
-                        Text(
-                            text = "Tools",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                        NavigationDrawerItem(
-                            label = { Text("Obscura Browser") },
-                            icon = { Icon(Icons.Rounded.Language, contentDescription = null) },
-                            selected = false,
-                            onClick = {
-                                if (moduleManager.isInstalled(ManagedModuleId.OBSCURA)) {
-                                    scope.launch { drawerState.close() }
-                                    showObscuraSheet = true
-                                } else {
-                                    moduleManager.installOrUpdate(ManagedModuleId.OBSCURA)
-                                }
-                            },
-                            badge = {
-                                val info = moduleInfos.firstOrNull { it.module == ManagedModuleId.OBSCURA }
-                                if (info != null) {
-                                    ModuleStateBadge(info = info) { moduleManager.installOrUpdate(ManagedModuleId.OBSCURA) }
-                                }
-                            },
-                            colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
-                        )
 
                         if (savedSessions.isNotEmpty()) {
                             Text(

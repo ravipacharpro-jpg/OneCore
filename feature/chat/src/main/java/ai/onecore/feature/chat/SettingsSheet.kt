@@ -31,7 +31,9 @@ import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeveloperMode
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
@@ -68,6 +70,8 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -125,6 +129,7 @@ fun SettingsSheet(
                             "modules" -> "Modules & Runtimes"
                             "permissions" -> "Permissions"
                             "adb" -> "Wireless Debugging (ADB)"
+                            "mcp" -> "MCP Servers"
                             "sync" -> "Cloud Backup & Sync"
                             "accounts" -> "Token Vault"
                             "voice" -> "Voice & Appearance"
@@ -191,6 +196,14 @@ fun SettingsSheet(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
                         SettingsGroupRow(
+                            icon = Icons.Rounded.Extension,
+                            badgeColor = Color(0xFF30D158),
+                            title = "MCP Servers",
+                            subtitle = "Manage OpenCode MCP tools & servers",
+                            onClick = { category = "mcp" },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
                             icon = Icons.Rounded.VolumeUp,
                             badgeColor = Color(0xFFFF9F0A),
                             title = "Voice & Appearance",
@@ -243,6 +256,10 @@ fun SettingsSheet(
 
                 "adb" -> {
                     WirelessAdbSection()
+                }
+
+                "mcp" -> {
+                    McpServersSection()
                 }
 
                 "sync" -> {
@@ -324,10 +341,10 @@ fun SettingsSheet(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            "Aria" to "Female",
-                            "Leo" to "Male",
-                            "Nova" to "Bright",
-                            "Kai" to "Deep",
+                            "Aarav" to "HI + EN",
+                            "Ananya" to "HI + EN",
+                            "Rohan" to "EN-IN",
+                            "Clara" to "EN-US",
                         ).forEach { (preset, tag) ->
                             val active = voicePreset == preset
                             Surface(
@@ -501,17 +518,34 @@ private fun WirelessAdbSection() {
                             scope.launch {
                                 val result = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val pb = ProcessBuilder(bashBin.absolutePath, "-c", "apt update && apt install -y android-tools")
+                                        val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
+                                        File(usrDir, "var/cache/apt/archives/partial").mkdirs()
+                                        File(usrDir, "var/lib/apt/lists/partial").mkdirs()
+                                        val aptEtc = File(usrDir, "etc/apt")
+                                        val sources = File(aptEtc, "sources.list")
+                                        if (sources.exists()) {
+                                            val txt = sources.readText()
+                                            if (txt.contains("/data/data/com.termux/files/usr")) {
+                                                sources.writeText(txt.replace("/data/data/com.termux/files/usr", usrDir.absolutePath))
+                                            }
+                                        }
+                                        val aptOpts = "-o Dir=${usrDir.absolutePath} -o Dir::State=${usrDir.absolutePath}/var/lib/apt -o Dir::Cache=${usrDir.absolutePath}/var/cache/apt -o Dir::Etc=${aptEtc.absolutePath} -o Dir::Bin::dpkg=${usrDir.absolutePath}/bin/dpkg -o DPkg::Options::=--admindir=${usrDir.absolutePath}/var/lib/dpkg"
+                                        val cmd = "apt-get $aptOpts update && apt-get $aptOpts install -y android-tools"
+                                        val pb = ProcessBuilder(bashBin.absolutePath, "-c", cmd)
                                         val env = pb.environment()
                                         env["HOME"] = homeDir.absolutePath
                                         env["PREFIX"] = usrDir.absolutePath
+                                        env["TMPDIR"] = tmpDir.absolutePath
+                                        env["DEBIAN_FRONTEND"] = "noninteractive"
                                         env["PATH"] = "${usrDir.absolutePath}/bin:/system/bin"
                                         env["LD_LIBRARY_PATH"] = "${usrDir.absolutePath}/lib"
+                                        val execLib = File(usrDir, "lib/libtermux-exec.so")
+                                        if (execLib.exists()) env["LD_PRELOAD"] = execLib.absolutePath
                                         pb.redirectErrorStream(true)
                                         val p = pb.start()
                                         val out = p.inputStream.bufferedReader().readText().trim()
                                         val code = p.waitFor()
-                                        if (code == 0 || adbBin.exists()) "ADB tools installed." else out.takeLast(220).ifBlank { "Install failed (exit $code)" }
+                                        if (code == 0 || adbBin.exists()) "ADB tools installed." else out.takeLast(260).ifBlank { "Install failed (exit $code)" }
                                     }.getOrElse { it.message ?: "Install failed" }
                                 }
                                 adbInstalled = adbBin.exists()
@@ -672,6 +706,156 @@ private fun CloudSyncSection() {
                 ) {
                     Text("Restore Backup")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun McpServersSection() {
+    val context = LocalContext.current
+    val configFile = remember { File(context.filesDir, "onecore-home/.config/opencode/opencode.json") }
+
+    fun loadMcpMap(): LinkedHashMap<String, Pair<String, Boolean>> {
+        val out = linkedMapOf<String, Pair<String, Boolean>>()
+        runCatching {
+            if (!configFile.exists()) return out
+            val root = JSONObject(configFile.readText())
+            val mcp = root.optJSONObject("mcp") ?: return out
+            val keys = mcp.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val entry = mcp.optJSONObject(k) ?: continue
+                val enabled = entry.optBoolean("enabled", true)
+                val target = if (entry.optString("type") == "remote") {
+                    entry.optString("url")
+                } else {
+                    val arr = entry.optJSONArray("command")
+                    if (arr != null) (0 until arr.length()).joinToString(" ") { arr.optString(it) } else ""
+                }
+                out[k] = target to enabled
+            }
+        }
+        return out
+    }
+
+    var servers by remember { mutableStateOf(loadMcpMap()) }
+    var newName by remember { mutableStateOf("") }
+    var newTarget by remember { mutableStateOf("") }
+    var isRemote by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    fun saveEntry(name: String, target: String, remote: Boolean, enabled: Boolean) {
+        runCatching {
+            configFile.parentFile?.mkdirs()
+            val root = if (configFile.exists()) runCatching { JSONObject(configFile.readText()) }.getOrDefault(JSONObject()) else JSONObject()
+            val mcp = root.optJSONObject("mcp") ?: JSONObject()
+            val entry = JSONObject().apply {
+                put("enabled", enabled)
+                if (remote) {
+                    put("type", "remote")
+                    put("url", target.trim())
+                } else {
+                    put("type", "local")
+                    val parts = target.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                    put("command", JSONArray(parts))
+                }
+            }
+            mcp.put(name.trim(), entry)
+            root.put("mcp", mcp)
+            configFile.writeText(root.toString(2))
+            servers = loadMcpMap()
+            statusMsg = "Saved '${name.trim()}' to opencode.json"
+        }.onFailure { statusMsg = "Failed: ${it.message}" }
+    }
+
+    fun removeEntry(name: String) {
+        runCatching {
+            if (!configFile.exists()) return
+            val root = JSONObject(configFile.readText())
+            root.optJSONObject("mcp")?.remove(name)
+            configFile.writeText(root.toString(2))
+            servers = loadMcpMap()
+        }
+    }
+
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("OpenCode MCP Servers", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "File access, bash terminal, and web fetch are built into OpenCode. Add extra MCP servers here (stored in ~/.config/opencode/opencode.json).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (servers.isEmpty()) {
+                Text("No custom MCP servers configured yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                servers.forEach { (name, pair) ->
+                    val (target, enabled) = pair
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { saveEntry(name, target, target.startsWith("http"), it) },
+                        )
+                        IconButton(onClick = { removeEntry(name) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Remove MCP", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                }
+            }
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                label = { Text("Server Name (e.g. fetch, github)") },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Input,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = newTarget,
+                onValueChange = { newTarget = it },
+                label = { Text(if (isRemote) "Remote MCP URL (https://...)" else "Command (e.g. npx -y @modelcontextprotocol/server-fetch)") },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Input,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Remote HTTP/SSE Server", style = MaterialTheme.typography.bodySmall)
+                Switch(checked = isRemote, onCheckedChange = { isRemote = it })
+            }
+            if (statusMsg != null) {
+                Text(statusMsg.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Surface(
+                onClick = {
+                    if (newName.isNotBlank() && newTarget.isNotBlank()) {
+                        saveEntry(newName, newTarget, isRemote, true)
+                        newName = ""
+                        newTarget = ""
+                    }
+                },
+                shape = OneCoreTokens.Radii.Pill,
+                color = if (newName.isNotBlank() && newTarget.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+            ) {
+                Text(
+                    text = "Add MCP Server",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (newName.isNotBlank() && newTarget.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
             }
         }
     }
