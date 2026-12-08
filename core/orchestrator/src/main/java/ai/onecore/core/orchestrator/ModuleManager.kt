@@ -56,11 +56,12 @@ class ModuleManager(
         val binaryPresent = when (mod) {
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
-            ManagedModuleId.OBSCURA -> true
+            ManagedModuleId.OBSCURA -> File(bridge.prefixDir, "bin/obscura").exists()
         }
         val installedVer = prefs.getString("ver_${mod.id}", null) ?: when {
             mod == ManagedModuleId.LINUX_ENV && binaryPresent -> "termux-bootstrap"
             mod == ManagedModuleId.OPENCODE && binaryPresent -> "opencode-cli"
+            mod == ManagedModuleId.OBSCURA && binaryPresent -> "v0.2.8"
             else -> null
         }
         val pendingUpdate = if (mod.githubRepo == null) {
@@ -114,6 +115,11 @@ class ModuleManager(
                 } else {
                     setState(mod, ModuleInstallState.Failed("OpenCode install failed. Tap to retry."))
                 }
+                return@launch
+            }
+
+            if (mod == ManagedModuleId.OBSCURA) {
+                installObscura()
                 return@launch
             }
 
@@ -184,7 +190,7 @@ class ModuleManager(
             for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
                 val name = a.optString("name").lowercase()
-                if (name.contains("android") || name.contains("arm64") || name.contains("aarch64")) {
+                if (name.contains("aarch64-linux-stealth") || name.contains("android") || name.contains("arm64") || name.contains("aarch64-linux")) {
                     downloadUrl = a.optString("browser_download_url")
                     break
                 }
@@ -224,6 +230,121 @@ class ModuleManager(
         tmp.renameTo(dest)
         true
     }.getOrDefault(false)
+
+    fun deleteModule(mod: ManagedModuleId) {
+        scope.launch(Dispatchers.IO) {
+            when (mod) {
+                ManagedModuleId.LINUX_ENV -> {
+                    bridge.prefixDir.deleteRecursively()
+                }
+                ManagedModuleId.OPENCODE -> {
+                    File(bridge.homeDir, ".opencode").deleteRecursively()
+                }
+                ManagedModuleId.OBSCURA -> {
+                    File(bridge.prefixDir, "bin/obscura").delete()
+                    File(bridge.homeDir, ".obscura").deleteRecursively()
+                }
+            }
+            File(rootDir, mod.id).deleteRecursively()
+            prefs.edit().remove("ver_${mod.id}").remove("upd_${mod.id}").apply()
+            setState(mod, ModuleInstallState.NotInstalled)
+        }
+    }
+
+    private fun installObscura(): Boolean {
+        setState(ManagedModuleId.OBSCURA, ModuleInstallState.Downloading(0.05f))
+        val release = fetchLatestReleaseTag("h4ckf0r0day/obscura")
+        val tag = release?.first ?: "v0.2.8"
+        val url = release?.second
+            ?: "https://github.com/h4ckf0r0day/obscura/releases/download/v0.2.8/obscura-aarch64-linux-stealth.tar.gz"
+        val tmpTarGz = File(context.cacheDir, "obscura-aarch64.tar.gz")
+        val ok = downloadWithProgress(url, tmpTarGz) { p ->
+            setState(ManagedModuleId.OBSCURA, ModuleInstallState.Downloading(p))
+        }
+        if (!ok) {
+            setState(ManagedModuleId.OBSCURA, ModuleInstallState.Failed("Obscura download failed. Tap to retry."))
+            return false
+        }
+        setState(ManagedModuleId.OBSCURA, ModuleInstallState.Installing)
+        val binDir = File(bridge.prefixDir, "bin").apply { mkdirs() }
+        val outBin = File(binDir, "obscura")
+        File(bridge.homeDir, ".obscura").mkdirs()
+
+        val extracted = runCatching {
+            java.util.zip.GZIPInputStream(tmpTarGz.inputStream().buffered()).use { gz ->
+                val header = ByteArray(512)
+                var wrote = false
+                while (true) {
+                    val read = readFully(gz, header)
+                    if (read < 512 || header.all { it == 0.toByte() }) break
+                    val rawName = String(header, 0, 100, Charsets.UTF_8).trimEnd('\u0000', ' ')
+                    val sizeOctal = String(header, 124, 12, Charsets.UTF_8).trimEnd('\u0000', ' ')
+                    val fileSize = sizeOctal.toLongOrNull(8) ?: 0L
+                    val typeFlag = header[156].toInt().toChar()
+                    val isRegFile = typeFlag == '0' || typeFlag == '\u0000'
+                    val baseName = rawName.substringAfterLast('/')
+                    if (isRegFile && fileSize > 0L && (baseName == "obscura" || baseName.startsWith("obscura-"))) {
+                        outBin.outputStream().use { out ->
+                            copyExact(gz, out, fileSize)
+                        }
+                        outBin.setExecutable(true, false)
+                        wrote = true
+                        val rem = (512 - (fileSize % 512)) % 512
+                        if (rem > 0) skipExact(gz, rem)
+                        break
+                    } else {
+                        val padded = ((fileSize + 511L) / 512L) * 512L
+                        skipExact(gz, padded)
+                    }
+                }
+                wrote
+            }
+        }.getOrDefault(false)
+        tmpTarGz.delete()
+
+        return if (extracted && outBin.exists()) {
+            prefs.edit()
+                .putString("ver_${ManagedModuleId.OBSCURA.id}", tag)
+                .remove("upd_${ManagedModuleId.OBSCURA.id}")
+                .apply()
+            setState(ManagedModuleId.OBSCURA, ModuleInstallState.Installed(version = tag, updateVersion = null))
+            true
+        } else {
+            setState(ManagedModuleId.OBSCURA, ModuleInstallState.Failed("Obscura unpack failed."))
+            false
+        }
+    }
+
+    private fun readFully(input: java.io.InputStream, buf: ByteArray): Int {
+        var offset = 0
+        while (offset < buf.size) {
+            val n = input.read(buf, offset, buf.size - offset)
+            if (n <= 0) break
+            offset += n
+        }
+        return offset
+    }
+
+    private fun copyExact(input: java.io.InputStream, out: java.io.OutputStream, bytes: Long) {
+        val buf = ByteArray(16 * 1024)
+        var left = bytes
+        while (left > 0) {
+            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n <= 0) break
+            out.write(buf, 0, n)
+            left -= n
+        }
+    }
+
+    private fun skipExact(input: java.io.InputStream, bytes: Long) {
+        var left = bytes
+        val buf = ByteArray(8192)
+        while (left > 0) {
+            val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (n <= 0) break
+            left -= n
+        }
+    }
 
     private fun installLinuxEnv(): Boolean {
         setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Downloading(0.05f))

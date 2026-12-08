@@ -111,6 +111,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -132,6 +133,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -251,6 +253,9 @@ fun OneCoreChatScreen(
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
     var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Aarav") ?: "Aarav") }
+    var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
+    var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(Unit) {
         val savedId = uiPrefs.getString("sel_model_id", null)
@@ -581,8 +586,21 @@ fun OneCoreChatScreen(
         isRunning = false
     }
 
-    fun dispatchPrompt(promptToAgent: String, displayPrompt: String = promptToAgent, userImagePath: String? = null) {
+    fun dispatchPrompt(
+        promptToAgent: String,
+        displayPrompt: String = promptToAgent,
+        userImagePath: String? = null,
+        bypassLimitedCheck: Boolean = false,
+    ) {
         if (promptToAgent.isEmpty() || isRunning) return
+        if (!bypassLimitedCheck && agentAccessMode == "limited") {
+            val lower = promptToAgent.lowercase()
+            val needsConfirm = listOf("/sdcard", "/data", "rm ", "delete ", "install ", "git push", "bash ", "shell ").any { lower.contains(it) }
+            if (needsConfirm) {
+                pendingActionPopup = Triple(promptToAgent, displayPrompt, userImagePath)
+                return
+            }
+        }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val editIdx = editingIndex
         if (editIdx != null && editIdx in messages.indices) {
@@ -930,7 +948,7 @@ fun OneCoreChatScreen(
                             }
                         } else if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
-                                ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
+                                ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = false, isLive = true)
                             }
                         } else if (isRunning && displayedStreamText.isBlank()) {
                             item(key = "typing-pill") {
@@ -1013,8 +1031,14 @@ fun OneCoreChatScreen(
             onTestVoice = {
                 toggleSpeak("settings-test", "OneCore voice preview is ready.")
             },
+            agentAccessMode = agentAccessMode,
+            onChangeAgentAccessMode = { mode ->
+                agentAccessMode = mode
+                uiPrefs.edit().putString("agent_access_mode", mode).apply()
+            },
             onSelectAgent = { activeAgent = it },
             onInstallOrUpdateModule = { moduleManager.installOrUpdate(it) },
+            onDeleteModule = { moduleManager.deleteModule(it) },
             onCheckUpdates = { moduleManager.checkUpdates() },
             onOpenModels = {
                 showSettingsSheet = false
@@ -1148,6 +1172,48 @@ fun OneCoreChatScreen(
                 pendingTokenRequest = null
             },
             onDismiss = { pendingTokenRequest = null },
+        )
+    }
+
+    pendingActionPopup?.let { (pAgent, pDisplay, pImage) ->
+        AlertDialog(
+            onDismissRequest = { pendingActionPopup = null },
+            title = { Text("Permission Required") },
+            text = { Text("Agent Access is set to Limited. Allow OneCore to run this file/command request?\n\n${pDisplay.take(180)}") },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        agentAccessMode = "full"
+                        uiPrefs.edit().putString("agent_access_mode", "full").apply()
+                        pendingActionPopup = null
+                        dispatchPrompt(pAgent, pDisplay, pImage, bypassLimitedCheck = true)
+                    }) { Text("Full Access") }
+                    TextButton(onClick = {
+                        pendingActionPopup = null
+                        dispatchPrompt(pAgent, pDisplay, pImage, bypassLimitedCheck = true)
+                    }) { Text("Allow Once") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingActionPopup = null }) { Text("Deny") }
+            },
+        )
+    }
+
+    pendingTokenRemoval?.let { (provider, accountLabel) ->
+        AlertDialog(
+            onDismissRequest = { pendingTokenRemoval = null },
+            title = { Text("Remove Invalid Token?") },
+            text = { Text("The saved token for $provider ($accountLabel) appears invalid or expired. Remove it from Token Vault?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vault.saveToken(provider, accountLabel, "", emptyList())
+                    pendingTokenRemoval = null
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTokenRemoval = null }) { Text("Keep") }
+            },
         )
     }
 }
@@ -1719,8 +1785,21 @@ private fun ImageGenerationProgressCard(percent: Int, status: String) {
 }
 
 @Composable
-private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boolean) {
+private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boolean, isLive: Boolean = false) {
     var expanded by remember { mutableStateOf(initiallyExpanded) }
+    val latest = steps.lastOrNull()
+    val latestKey = "${latest?.title.orEmpty()} ${latest?.detail.orEmpty()}".lowercase()
+    val statusLabel = when {
+        listOf("read", "glob", "grep", "list", "inspect").any { latestKey.contains(it) } ->
+            if (isLive) "Analyzing..." else "Analyzed files"
+        listOf("edit", "write", "patch", "create").any { latestKey.contains(it) } ->
+            if (isLive) "Editing..." else "Edited files"
+        listOf("bash", "shell", "command", "exec", "run").any { latestKey.contains(it) } ->
+            if (isLive) "Running command..." else "Executed commands"
+        listOf("fetch", "search", "obscura", "web", "http").any { latestKey.contains(it) } ->
+            if (isLive) "Browsing..." else "Researched web"
+        else -> if (isLive) "Working..." else "Completed actions"
+    }
     Surface(
         shape = OneCoreTokens.Radii.Card,
         color = MaterialTheme.colorScheme.surface,
@@ -1731,9 +1810,13 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                if (isLive) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                }
                 Text(
-                    text = "${steps.size} execution steps",
+                    text = statusLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.weight(1f),

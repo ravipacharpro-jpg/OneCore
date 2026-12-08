@@ -82,13 +82,16 @@ fun SettingsSheet(
     moduleInfos: List<ManagedModuleInfo>,
     chatFontScale: Float,
     voicePreset: String,
+    agentAccessMode: String,
     modelCount: Int,
     providerCount: Int,
     onChangeFontScale: (Float) -> Unit,
     onChangeVoicePreset: (String) -> Unit,
+    onChangeAgentAccessMode: (String) -> Unit,
     onTestVoice: () -> Unit,
     onSelectAgent: (AgentKind) -> Unit,
     onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
+    onDeleteModule: (ManagedModuleId) -> Unit,
     onCheckUpdates: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSetup: () -> Unit,
@@ -251,6 +254,45 @@ fun SettingsSheet(
                 }
 
                 "permissions" -> {
+                    Surface(
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Agent Access Level", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = if (agentAccessMode == "limited") {
+                                    "Limited: prompts Allow / Deny before running commands or accessing device storage."
+                                } else {
+                                    "Full Access: agents execute workspace tasks and commands autonomously."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("full" to "Full Access", "limited" to "Limited (Ask First)").forEach { (mode, label) ->
+                                    val active = agentAccessMode == mode
+                                    Surface(
+                                        onClick = { onChangeAgentAccessMode(mode) },
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     PermissionsListSection()
                 }
 
@@ -296,7 +338,25 @@ fun SettingsSheet(
                                     Text(info.module.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                                     Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
+                                val st = info.state
+                                if (st is ModuleInstallState.Installed && st.updateVersion == null) {
+                                    Surface(
+                                        onClick = { onDeleteModule(info.module) },
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                    ) {
+                                        Text(
+                                            text = "Delete",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                } else {
+                                    ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
+                                }
                             }
                         }
                     }
