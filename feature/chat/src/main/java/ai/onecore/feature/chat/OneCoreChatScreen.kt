@@ -135,9 +135,19 @@ fun OneCoreChatScreen(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSetupSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
     var showGitHubSignIn by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
+
+    val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
+    LaunchedEffect(Unit) {
+        val dismissed = uiPrefs.getBoolean("setup_dismissed", false)
+        val hasCore = moduleManager.isInstalled(ManagedModuleId.LINUX_ENV) && moduleManager.isInstalled(ManagedModuleId.OPENCODE)
+        if (!dismissed && !hasCore) {
+            showSetupSheet = true
+        }
+    }
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -382,9 +392,16 @@ fun OneCoreChatScreen(
                     .padding(padding),
             ) {
                 if (messages.isEmpty()) {
+                    val coreReady = moduleInfos.any { it.module == ManagedModuleId.OPENCODE && it.state is ModuleInstallState.Installed }
                     EmptyWorkspaceState(
                         activeAgent = activeAgent,
+                        showSetupBanner = !coreReady,
                         onSelectAgent = { activeAgent = it },
+                        onOpenSetup = { showSetupSheet = true },
+                        onQuickPrompt = { prompt ->
+                            input = prompt
+                            sendCurrentMessage()
+                        },
                     )
                 } else {
                     LazyColumn(
@@ -415,6 +432,10 @@ fun OneCoreChatScreen(
             onSelectAgent = { activeAgent = it },
             onInstallOrUpdateModule = { moduleManager.installOrUpdate(it) },
             onCheckUpdates = { moduleManager.checkUpdates() },
+            onOpenSetup = {
+                showSettingsSheet = false
+                showSetupSheet = true
+            },
             onOpenObscura = {
                 showSettingsSheet = false
                 showObscuraSheet = true
@@ -451,6 +472,22 @@ fun OneCoreChatScreen(
                 }
             },
             onDismiss = { showSettingsSheet = false },
+        )
+    }
+
+    if (showSetupSheet) {
+        WorkspaceSetupSheet(
+            moduleInfos = moduleInfos,
+            onInstallModule = { moduleManager.installOrUpdate(it) },
+            onInstallAll = {
+                moduleManager.installOrUpdate(ManagedModuleId.LINUX_ENV)
+                moduleManager.installOrUpdate(ManagedModuleId.OPENCODE)
+                moduleManager.installOrUpdate(ManagedModuleId.ANTIGRAVITY)
+            },
+            onDismiss = {
+                uiPrefs.edit().putBoolean("setup_dismissed", true).apply()
+                showSetupSheet = false
+            },
         )
     }
 
@@ -698,7 +735,10 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 @Composable
 private fun EmptyWorkspaceState(
     activeAgent: AgentKind,
+    showSetupBanner: Boolean,
     onSelectAgent: (AgentKind) -> Unit,
+    onOpenSetup: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -749,11 +789,66 @@ private fun EmptyWorkspaceState(
                 }
             }
         }
+
+        if (showSetupBanner) {
+            Spacer(modifier = Modifier.height(14.dp))
+            Surface(
+                onClick = onOpenSetup,
+                shape = OneCoreTokens.Radii.Card,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Complete Workspace Setup", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "Grant storage & install Linux + AI agents in one tap",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = "Quick Starters",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(
+                "Explain how this workspace is structured",
+                "Write a clean Python script to parse JSON logs",
+                "Help me debug a Kotlin Coroutines crash",
+            ).forEach { starter ->
+                Surface(
+                    onClick = { onQuickPrompt(starter) },
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        text = starter,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun ModuleStateBadge(
+internal fun ModuleStateBadge(
     info: ManagedModuleInfo,
     onAction: () -> Unit,
 ) {
@@ -777,6 +872,7 @@ private fun SettingsSheet(
     onSelectAgent: (AgentKind) -> Unit,
     onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
     onCheckUpdates: () -> Unit,
+    onOpenSetup: () -> Unit,
     onOpenObscura: () -> Unit,
     onRequestToken: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -792,6 +888,7 @@ private fun SettingsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -801,16 +898,30 @@ private fun SettingsSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Settings", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Surface(
-                    onClick = onCheckUpdates,
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                ) {
-                    Text(
-                        text = "Check Updates",
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = onOpenSetup,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    ) {
+                        Text(
+                            text = "Permissions",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    Surface(
+                        onClick = onCheckUpdates,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Text(
+                            text = "Check Updates",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
