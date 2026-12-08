@@ -427,7 +427,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                                 setRequestProperty("Content-Type", "application/json")
                                                 bridge.applyAuth(this)
                                             }
-                                            replyConn.outputStream.use { it.write("""{"decision":"once"}""".toByteArray(Charsets.UTF_8)) }
+                                            val decisionJson = if (agentMode == "plan") {
+                                                """{"decision":"reject","message":"Plan mode is active; do not modify files."}"""
+                                            } else {
+                                                """{"decision":"once"}"""
+                                            }
+                                            replyConn.outputStream.use { it.write(decisionJson.toByteArray(Charsets.UTF_8)) }
                                             replyConn.responseCode
                                         }
                                     }
@@ -463,9 +468,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             val postJob = launch(Dispatchers.IO) {
                 val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
                 val safePrompt = if (agentMode == "plan") {
-                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files or run mutating commands.]\n\n$trimmedPrompt"
+                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]\n\n$trimmedPrompt"
                 } else {
-                    trimmedPrompt
+                    "[BUILD MODE: Full execution mode enabled. Read, edit, write files, and run commands directly to complete the task.]\n\n$trimmedPrompt"
                 }
                 val body = JSONObject().put("text", safePrompt).apply {
                     put("agent", agentMode)
@@ -531,6 +536,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     var sessionIdle = sseIdle.get()
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i) ?: continue
+                        val itemId = extractMsgId(item)
+                        if (itemId.isNotBlank() && itemId in priorMsgIds) continue
                         if (item.optString("type") == "idle") {
                             sessionIdle = true
                             break
@@ -543,6 +550,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     }
                     val turnTextBlocks = mutableListOf<String>()
                     var latestCompletedAt = 0L
+                    var latestFinish = ""
                     var hasLatestAssistant = false
                     val allToolSteps = mutableListOf<AgentStep>()
                     for (i in (arr.length() - 1) downTo 0) {
@@ -577,19 +585,28 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             val p = parts.optJSONObject(j) ?: continue
                             val pType = p.optString("type").lowercase()
                             if (pType.contains("tool") || p.has("tool") || p.has("toolName")) {
-                                val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Action" }
+                                val toolName = p.optString("name").ifBlank { p.optString("tool") }.ifBlank { p.optString("toolName") }.ifBlank { "Action" }
                                 val stateObj = p.optJSONObject("state")
                                 val statusStr = stateObj?.optString("status").orEmpty()
                                 val inputObj = stateObj?.optJSONObject("input")
                                 val cmdLabel = stateObj?.optString("title")?.ifBlank { null }
                                     ?: inputObj?.optString("command")?.ifBlank { null }
+                                    ?: inputObj?.optString("filePath")?.substringAfterLast('/')?.ifBlank { null }
                                     ?: inputObj?.optString("path")?.substringAfterLast('/')?.ifBlank { null }
                                     ?: inputObj?.optString("pattern")?.ifBlank { null }
                                     ?: p.optString("title").ifBlank { p.optString("command") }
                                     ?: ""
+                                val contentArr = stateObj?.optJSONArray("content")
+                                val contentArrText = if (contentArr != null) {
+                                    (0 until contentArr.length())
+                                        .mapNotNull { idx -> contentArr.optJSONObject(idx)?.optString("text")?.takeIf { it.isNotBlank() } }
+                                        .joinToString("\n")
+                                        .ifBlank { null }
+                                } else null
                                 val rawOut = stateObj?.optString("error")?.ifBlank { null }
+                                    ?: contentArrText
                                     ?: stateObj?.optString("output")?.ifBlank { null }
-                                    ?: stateObj?.optString("content")?.ifBlank { null }
+                                    ?: stateObj?.optString("content")?.takeIf { it.isNotBlank() && !it.trimStart().startsWith("[") }
                                 val cleanDetail = buildString {
                                     if (cmdLabel.isNotBlank()) append(cmdLabel.trim())
                                     if (!rawOut.isNullOrBlank()) {
@@ -602,7 +619,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                     "completed" -> TaskStepState.COMPLETED
                                     else -> TaskStepState.RUNNING
                                 }
-                                val stepId = p.optString("callID").ifBlank { "${msgId}_$j" }
+                                val stepId = p.optString("id").ifBlank { p.optString("callID") }.ifBlank { "${msgId}_$j" }
                                 val step = AgentStep(
                                     id = stepId,
                                     title = toolName.replaceFirstChar { it.uppercase() },
@@ -642,6 +659,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         }
                         hasLatestAssistant = true
                         latestCompletedAt = completedAt
+                        latestFinish = msg.optString("finish")
                         val t = textBuf.toString().trim()
                         if (t.isNotBlank()) turnTextBlocks.add(t)
                     }
@@ -662,8 +680,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             stablePolls++
                         }
                         val finishedCleanly = (sessionIdle && !anyRunningTool && (combinedText.isNotBlank() || allToolSteps.isNotEmpty())) ||
-                            (latestCompletedAt > 0L && !anyRunningTool && combinedText.isNotBlank() && stablePolls >= 4) ||
-                            (!anyRunningTool && combinedText.isNotBlank() && stablePolls >= 12)
+                            (latestCompletedAt > 0L && latestFinish != "tool-calls" && !anyRunningTool && combinedText.isNotBlank() && stablePolls >= 8)
                         if (finishedCleanly) {
                             val resolvedText = combinedText.ifBlank { "Task completed." }
                             return@coroutineScope LocalOpenCodeOutcome(
