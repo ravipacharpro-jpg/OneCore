@@ -468,6 +468,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             }
                         }
                     }
+                    }
                 } finally {
                     activeSseConn.getAndSet(null)?.disconnect()
                 }
