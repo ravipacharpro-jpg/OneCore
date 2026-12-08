@@ -1,6 +1,7 @@
 package ai.onecore.core.orchestrator
 
 import android.content.Context
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -173,5 +174,7 @@ class BridgeProcessManager(private val context: Context) {
             readTimeout = 800
         }
         conn.responseCode in 200..499
+    }.onFailure {
+        Log.w("OneCoreBridge", "pingBridge failed: ${it.javaClass.simpleName}: ${it.message}")
     }.getOrDefault(false)
 }

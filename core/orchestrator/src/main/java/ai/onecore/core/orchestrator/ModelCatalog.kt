@@ -49,6 +49,8 @@ object BridgeCatalog {
             list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
         }
         list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
+    }.onFailure {
+        android.util.Log.w("OneCoreModel", "queryOpenCodeModelsOnce failed: ${it.javaClass.simpleName}: ${it.message}")
     }.getOrDefault(emptyList())
 
     suspend fun startAntigravityGoogleLogin(bridge: BridgeProcessManager): Result<String> = withContext(Dispatchers.IO) {
