@@ -52,7 +52,33 @@ class ModuleManager(
     private val _modules = MutableStateFlow(loadInitialStates())
     val modules: StateFlow<List<ManagedModuleInfo>> = _modules.asStateFlow()
 
-    private fun loadInitialStates(): List<ManagedModuleInfo> = ManagedModuleId.entries.map { mod ->
+    private fun relocateLinuxEnvConfigs() {
+        runCatching {
+            val usr = bridge.prefixDir
+            if (!File(usr, "bin/bash").exists()) return
+            File(usr, "tmp").mkdirs()
+            File(usr, "var/cache/apt/archives/partial").mkdirs()
+            File(usr, "var/lib/apt/lists/partial").mkdirs()
+            val files = buildList {
+                add(File(usr, "etc/apt/sources.list"))
+                add(File(usr, "etc/apt/apt.conf"))
+                add(File(usr, "bin/pkg"))
+                File(usr, "etc/apt/sources.list.d").listFiles()?.let { addAll(it) }
+            }
+            files.forEach { f ->
+                if (f.exists() && f.isFile) {
+                    val txt = f.readText()
+                    if (txt.contains("/data/data/com.termux/files/usr")) {
+                        f.writeText(txt.replace("/data/data/com.termux/files/usr", usr.absolutePath))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadInitialStates(): List<ManagedModuleInfo> {
+        relocateLinuxEnvConfigs()
+        return ManagedModuleId.entries.map { mod ->
         val binaryPresent = when (mod) {
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
@@ -76,6 +102,7 @@ class ModuleManager(
             ModuleInstallState.NotInstalled
         }
         ManagedModuleInfo(mod, state)
+    }
     }
 
     private fun setState(mod: ManagedModuleId, state: ModuleInstallState) {
@@ -418,6 +445,7 @@ class ModuleManager(
         tmpZip.delete()
 
         return if (extracted && File(bridge.prefixDir, "bin/bash").exists()) {
+            relocateLinuxEnvConfigs()
             prefs.edit()
                 .putString("ver_${ManagedModuleId.LINUX_ENV.id}", "termux-bootstrap")
                 .remove("upd_${ManagedModuleId.LINUX_ENV.id}")

@@ -582,14 +582,21 @@ private fun WirelessAdbSection() {
                                         File(usrDir, "var/cache/apt/archives/partial").mkdirs()
                                         File(usrDir, "var/lib/apt/lists/partial").mkdirs()
                                         val aptEtc = File(usrDir, "etc/apt")
-                                        val sources = File(aptEtc, "sources.list")
-                                        if (sources.exists()) {
-                                            val txt = sources.readText()
-                                            if (txt.contains("/data/data/com.termux/files/usr")) {
-                                                sources.writeText(txt.replace("/data/data/com.termux/files/usr", usrDir.absolutePath))
+                                        val relocateFiles = buildList {
+                                            add(File(aptEtc, "sources.list"))
+                                            File(aptEtc, "sources.list.d").listFiles()?.let { addAll(it) }
+                                        }
+                                        relocateFiles.forEach { f ->
+                                            if (f.exists() && f.isFile) {
+                                                val txt = f.readText()
+                                                if (txt.contains("/data/data/com.termux/files/usr")) {
+                                                    f.writeText(txt.replace("/data/data/com.termux/files/usr", usrDir.absolutePath))
+                                                }
                                             }
                                         }
-                                        val aptOpts = "-o Dir=${usrDir.absolutePath} -o Dir::State=${usrDir.absolutePath}/var/lib/apt -o Dir::Cache=${usrDir.absolutePath}/var/cache/apt -o Dir::Etc=${aptEtc.absolutePath} -o Dir::Bin::dpkg=${usrDir.absolutePath}/bin/dpkg -o DPkg::Options::=--admindir=${usrDir.absolutePath}/var/lib/dpkg"
+                                        val certFile = File(usrDir, "etc/tls/cert.pem")
+                                        val caOpt = if (certFile.exists()) " -o Acquire::https::CaInfo=${certFile.absolutePath}" else ""
+                                        val aptOpts = "-o Dir=${usrDir.absolutePath} -o Dir::State=${usrDir.absolutePath}/var/lib/apt -o Dir::Cache=${usrDir.absolutePath}/var/cache/apt -o Dir::Etc=${aptEtc.absolutePath} -o Dir::Bin::dpkg=${usrDir.absolutePath}/bin/dpkg -o DPkg::Options::=--admindir=${usrDir.absolutePath}/var/lib/dpkg$caOpt"
                                         val cmd = "apt-get $aptOpts update && apt-get $aptOpts install -y android-tools"
                                         val pb = ProcessBuilder(bashBin.absolutePath, "-c", cmd)
                                         val env = pb.environment()
@@ -597,6 +604,7 @@ private fun WirelessAdbSection() {
                                         env["PREFIX"] = usrDir.absolutePath
                                         env["TMPDIR"] = tmpDir.absolutePath
                                         env["DEBIAN_FRONTEND"] = "noninteractive"
+                                        if (certFile.exists()) env["SSL_CERT_FILE"] = certFile.absolutePath
                                         env["PATH"] = "${usrDir.absolutePath}/bin:/system/bin"
                                         env["LD_LIBRARY_PATH"] = "${usrDir.absolutePath}/lib"
                                         val execLib = File(usrDir, "lib/libtermux-exec.so")

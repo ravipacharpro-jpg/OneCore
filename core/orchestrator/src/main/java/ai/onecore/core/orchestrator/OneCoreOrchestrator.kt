@@ -356,7 +356,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
         var lastRetryErr: String? = null
         var lastStreamed = ""
-        var lastToolCount = 0
+        val emittedSteps = HashMap<String, String>()
         var stablePolls = 0
         var silentPolls = 0
         while (silentPolls < 3600) {
@@ -404,6 +404,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 msg.optJSONObject("retry")?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
                     lastRetryErr = it
                 }
+                val msgId = msg.optString("id").ifBlank { "msg_$i" }
                 val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
@@ -412,21 +413,36 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     val p = parts.optJSONObject(j) ?: continue
                     val pType = p.optString("type").lowercase()
                     if (pType.contains("tool") || p.has("tool") || p.has("toolName")) {
-                        val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Command" }
-                        val detail = p.optString("title").ifBlank { p.optString("command") }.ifBlank { p.optString("state").take(140) }
-                        toolSteps.add(AgentStep(title = toolName, detail = detail.ifBlank { "Executed" }, state = TaskStepState.COMPLETED))
+                        val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Action" }
+                        val stateObj = p.optJSONObject("state")
+                        val statusStr = stateObj?.optString("status").orEmpty()
+                        val inputObj = stateObj?.optJSONObject("input")
+                        val cleanDetail = stateObj?.optString("title")?.ifBlank { null }
+                            ?: inputObj?.optString("command")?.ifBlank { null }
+                            ?: inputObj?.optString("path")?.substringAfterLast('/')?.ifBlank { null }
+                            ?: inputObj?.optString("pattern")?.ifBlank { null }
+                            ?: p.optString("title").ifBlank { p.optString("command") }
+                            ?: ""
+                        val stepState = if (statusStr == "completed") TaskStepState.COMPLETED else TaskStepState.RUNNING
+                        val stepId = p.optString("callID").ifBlank { "${msgId}_$j" }
+                        val step = AgentStep(
+                            id = stepId,
+                            title = toolName.replaceFirstChar { it.uppercase() },
+                            detail = cleanDetail.ifBlank { if (stepState == TaskStepState.COMPLETED) "Done" else "Running..." },
+                            state = stepState,
+                        )
+                        toolSteps.add(step)
+                        val sig = "$stepState:${step.detail}"
+                        if (emittedSteps[stepId] != sig) {
+                            emittedSteps[stepId] = sig
+                            silentPolls = 0
+                            onStep(step)
+                        }
                         continue
                     }
                     if (pType == "reasoning") continue
                     val t = p.optString("text").ifBlank { p.optString("content") }
                     if (t.isNotBlank()) textBuf.append(t)
-                }
-                if (toolSteps.size != lastToolCount) {
-                    for (k in lastToolCount until toolSteps.size) {
-                        onStep(toolSteps[k])
-                    }
-                    lastToolCount = toolSteps.size
-                    silentPolls = 0
                 }
                 val finalText = textBuf.toString().trim()
                 if (finalText.isNotBlank()) {

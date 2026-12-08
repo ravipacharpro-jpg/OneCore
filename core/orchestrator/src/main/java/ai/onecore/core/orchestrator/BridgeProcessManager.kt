@@ -148,7 +148,10 @@ class BridgeProcessManager(private val context: Context) {
         pb.environment().apply {
             put("HOME", homeDir.absolutePath)
             put("PREFIX", prefixDir.absolutePath)
+            put("SHELL", "${prefixDir.absolutePath}/bin/bash")
             put("TMPDIR", context.cacheDir.absolutePath)
+            put("DEBIAN_FRONTEND", "noninteractive")
+            put("APT_CONFIG", "${prefixDir.absolutePath}/etc/apt/apt.conf")
             put("GLIBC_DIR", glibcDir.absolutePath)
             put("LD_LIBRARY_PATH", "${prefixDir.absolutePath}/lib")
             put("SSL_CERT_FILE", "${prefixDir.absolutePath}/etc/tls/cert.pem")

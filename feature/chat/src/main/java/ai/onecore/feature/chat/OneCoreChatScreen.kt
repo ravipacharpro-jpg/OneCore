@@ -242,6 +242,7 @@ fun OneCoreChatScreen(
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     val attachedFiles = remember { mutableStateListOf<AttachedUpload>() }
+    val queuedPrompts = remember { mutableStateListOf<Triple<String, String, String?>>() }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -392,11 +393,15 @@ fun OneCoreChatScreen(
     fun startInlineListening() {
         val sr = speechRecognizer ?: return
         voiceBaseText = input.text
+        val langTag = java.util.Locale.getDefault().toLanguageTag().ifBlank { "en-IN" }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langTag)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         isVoiceListening = true
         voiceRms = 0.25f
@@ -536,9 +541,12 @@ fun OneCoreChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, liveSteps.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && !listState.isScrollInProgress) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1)
+            }
         }
     }
 
@@ -568,10 +576,12 @@ fun OneCoreChatScreen(
         editingIndex = null
         messages.clear()
         liveSteps.clear()
+        queuedPrompts.clear()
         currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
     fun stopCurrentGeneration() {
+        queuedPrompts.clear()
         activeRunJob?.cancel()
         activeRunJob = null
         orchestrator.abortSession(activeRemoteSessionId)
@@ -591,8 +601,9 @@ fun OneCoreChatScreen(
         displayPrompt: String = promptToAgent,
         userImagePath: String? = null,
         bypassLimitedCheck: Boolean = false,
+        alreadyAddedToChat: Boolean = false,
     ) {
-        if (promptToAgent.isEmpty() || isRunning) return
+        if (promptToAgent.isEmpty()) return
         if (!bypassLimitedCheck && agentAccessMode == "limited") {
             val lower = promptToAgent.lowercase()
             val needsConfirm = listOf("/sdcard", "/data", "rm ", "delete ", "install ", "git push", "bash ", "shell ").any { lower.contains(it) }
@@ -602,6 +613,13 @@ fun OneCoreChatScreen(
             }
         }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (isRunning && !alreadyAddedToChat) {
+            messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
+            queuedPrompts.add(Triple(promptToAgent, displayPrompt, userImagePath))
+            val sid = currentSessionId
+            scope.launch { resolvedHistoryRepo.saveSession(sid, activeAgent, messages.toList()) }
+            return
+        }
         val editIdx = editingIndex
         if (editIdx != null && editIdx in messages.indices) {
             while (messages.size > editIdx) {
@@ -609,7 +627,9 @@ fun OneCoreChatScreen(
             }
             editingIndex = null
         }
-        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
+        if (!alreadyAddedToChat) {
+            messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
+        }
         liveSteps.clear()
         streamingText = ""
         activeRemoteSessionId = null
@@ -663,13 +683,17 @@ fun OneCoreChatScreen(
                 isRunning = false
                 imageGenProgress = null
                 activeRemoteSessionId = null
+                if (queuedPrompts.isNotEmpty()) {
+                    val next = queuedPrompts.removeAt(0)
+                    dispatchPrompt(next.first, next.second, next.third, bypassLimitedCheck = true, alreadyAddedToChat = true)
+                }
             }
         }
     }
 
     fun sendCurrentMessage() {
         val rawText = input.text.trim()
-        if ((rawText.isEmpty() && attachedFiles.isEmpty()) || isRunning) return
+        if (rawText.isEmpty() && attachedFiles.isEmpty()) return
         val files = attachedFiles.toList()
         attachedFiles.clear()
         input = TextFieldValue("")
@@ -1484,7 +1508,7 @@ private fun OneCoreComposer(
                     placeholder = { Text("Message ${activeAgent.displayName}...") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (!isRunning && enabled) onSend() }),
+                    keyboardActions = KeyboardActions(onSend = { if (enabled) onSend() }),
                     shape = OneCoreTokens.Radii.Input,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -1530,12 +1554,13 @@ private fun OneCoreComposer(
                         )
                     }
                 }
+                val showStop = isRunning && !enabled
                 Surface(
-                    onClick = if (isRunning) onStop else onSend,
-                    enabled = isRunning || enabled,
+                    onClick = if (showStop) onStop else onSend,
+                    enabled = showStop || enabled,
                     shape = OneCoreTokens.Radii.Pill,
                     color = when {
-                        isRunning -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                        showStop -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
                         enabled -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     },
@@ -1543,10 +1568,10 @@ private fun OneCoreComposer(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-                            contentDescription = if (isRunning) "Stop" else "Send",
+                            imageVector = if (showStop) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                            contentDescription = if (showStop) "Stop" else "Send",
                             tint = when {
-                                isRunning -> MaterialTheme.colorScheme.error
+                                showStop -> MaterialTheme.colorScheme.error
                                 enabled -> MaterialTheme.colorScheme.onPrimary
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
