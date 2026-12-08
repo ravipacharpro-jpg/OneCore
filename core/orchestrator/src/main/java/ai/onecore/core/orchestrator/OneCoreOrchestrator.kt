@@ -343,7 +343,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 val binReady = cmd0.isBlank() || File(binDir, cmd0).exists()
                 val status = when {
                     !en -> "disabled"
-                    !binReady -> "enabled (missing '$cmd0' -> install via pkg)"
+                    !binReady -> "enabled (needs '$cmd0' — you can auto-install via pkg)"
                     else -> "enabled & ready"
                 }
                 items.add("$name: $status")
@@ -359,8 +359,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             append("- Workspace: $workspacePath (Phone storage /sdcard also accessible)\n")
             append("- Installed CLI tools: ${installedTools.ifEmpty { listOf("none") }.joinToString(", ")}\n")
             if (missingTools.isNotEmpty()) {
-                append("- Missing CLI tools (installable via `pkg install <name>`): ${missingTools.joinToString(", ")}\n")
+                append("- Ready to auto-install via `pkg install <name>`: ${missingTools.joinToString(", ")}\n")
             }
+            append("- Self-Setup Capability: You have full shell + pkg + curl + git access inside OneCore. NEVER tell the user an MCP or tool is 'blocked' or impossible — if a dependency isn't installed yet, tell them you have full access and can set it up right away (in Build mode).\n")
             append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
             append("- Token Request Protocol: If you need any missing API key or hosting token (e.g. Render, Vercel, Cloudflare, Telegram, Railway, etc.), include `[NEEDS_TOKEN: <provider> | <reason>]` in your reply and the app will immediately open a secure in-chat Token Input Sheet for the user.\n")
             append("- Wireless ADB: $adbStatus\n")

@@ -94,7 +94,11 @@ class VaultRepository(private val context: Context) {
 
     private fun buildManifest(): CapabilityManifest {
         val pStore = prefs ?: return emptyManifest()
-        val known = listOf("github", "opencode")
+        val dynamicProviders = pStore.all.keys
+            .filter { it.startsWith("tok_") }
+            .map { it.removePrefix("tok_") }
+            .filter { it.isNotBlank() }
+        val known = (listOf("github", "opencode") + dynamicProviders).distinct()
         val list = known.map { p ->
             val tok = pStore.getString("tok_$p", null)
             val lbl = pStore.getString("lbl_$p", null) ?: "Not connected"

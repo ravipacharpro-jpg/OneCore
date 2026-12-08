@@ -52,6 +52,21 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
+private val HEADING_REGEX = Regex("^(#{1,4})\\s+(.+)$")
+private val BULLET_REGEX = Regex("^(\\s*)([-*+])\\s+(.+)$")
+private val NUM_REGEX = Regex("^(\\s*)(\\d+\\.)\\s+(.+)$")
+private val ANY_LIST_REGEX = Regex("^\\s*(?:[-*+]|\\d+\\.)\\s+.+$")
+private val SIMPLE_INLINE_REGEX = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__|`([^`]+)`")
+private val RICH_INLINE_REGEX = Regex(
+    "\\*\\*\\*(.+?)\\*\\*\\*|" +
+        "\\*\\*(.+?)\\*\\*|" +
+        "__(.+?)__|" +
+        "~~(.+?)~~|" +
+        "`([^`]+)`|" +
+        "\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|" +
+        "(?<![\\w*])\\*([^\\s*][^*]*?[^\\s*]|[^\\s*])\\*(?![\\w*])",
+)
+
 sealed interface MarkdownBlock {
     data class TextBlock(val text: String) : MarkdownBlock
     data class CodeBlock(val language: String, val code: String) : MarkdownBlock
@@ -144,7 +159,7 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                 continue
             }
             // Headings (# to ####)
-            val headingMatch = Regex("^(#{1,4})\\s+(.+)$").matchEntire(trimmed)
+            val headingMatch = HEADING_REGEX.matchEntire(trimmed)
             if (headingMatch != null) {
                 val level = headingMatch.groupValues[1].length
                 val content = headingMatch.groupValues[2]
@@ -239,7 +254,7 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                 continue
             }
             // Bullet list (- , * , + )
-            val bulletMatch = Regex("^(\\s*)([-*+])\\s+(.+)$").matchEntire(line)
+            val bulletMatch = BULLET_REGEX.matchEntire(line)
             if (bulletMatch != null) {
                 val indentLevel = (bulletMatch.groupValues[1].length / 2).coerceAtMost(3)
                 val content = bulletMatch.groupValues[3]
@@ -265,7 +280,7 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                 continue
             }
             // Numbered list (1. , 2. )
-            val numMatch = Regex("^(\\s*)(\\d+\\.)\\s+(.+)$").matchEntire(line)
+            val numMatch = NUM_REGEX.matchEntire(line)
             if (numMatch != null) {
                 val indentLevel = (numMatch.groupValues[1].length / 2).coerceAtMost(3)
                 val num = numMatch.groupValues[2]
@@ -298,8 +313,7 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                 val nt = next.trim()
                 if (nt.isEmpty() || nt == "---" || nt == "***" || nt == "___" ||
                     nt.startsWith("#") || nt.startsWith(">") || nt.startsWith("|") ||
-                    Regex("^\\s*[-*+]\\s+.+$").matches(next) ||
-                    Regex("^\\s*\\d+\\.\\s+.+$").matches(next)
+                    ANY_LIST_REGEX.matches(next)
                 ) {
                     break
                 }
@@ -317,9 +331,8 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
 
 private fun formatInlineMarkdown(text: String, baseColor: Color, rich: Boolean = false): AnnotatedString = buildAnnotatedString {
     if (!rich) {
-        val boldRegex = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__|`([^`]+)`")
         var idx = 0
-        for (m in boldRegex.findAll(text)) {
+        for (m in SIMPLE_INLINE_REGEX.findAll(text)) {
             if (m.range.first > idx) append(text.substring(idx, m.range.first))
             val boldGroup = m.groups[1]?.value ?: m.groups[2]?.value
             val codeGroup = m.groups[3]?.value
@@ -338,17 +351,8 @@ private fun formatInlineMarkdown(text: String, baseColor: Color, rich: Boolean =
         return@buildAnnotatedString
     }
 
-    val richRegex = Regex(
-        "\\*\\*\\*(.+?)\\*\\*\\*|" +
-            "\\*\\*(.+?)\\*\\*|" +
-            "__(.+?)__|" +
-            "~~(.+?)~~|" +
-            "`([^`]+)`|" +
-            "\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|" +
-            "(?<![\\w*])\\*([^\\s*][^*]*?[^\\s*]|[^\\s*])\\*(?![\\w*])",
-    )
     var idx = 0
-    for (m in richRegex.findAll(text)) {
+    for (m in RICH_INLINE_REGEX.findAll(text)) {
         if (m.range.first > idx) append(text.substring(idx, m.range.first))
         val boldItalic = m.groups[1]?.value
         val bold = m.groups[2]?.value ?: m.groups[3]?.value

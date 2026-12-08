@@ -217,6 +217,42 @@ fun SettingsSheet(
                             onClick = { category = "mcp" },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Theme", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = if (themeMode == "light") "Light" else "Dark",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
+                                    val active = themeMode != "light" && mode == "dark" || themeMode == mode
+                                    Surface(
+                                        onClick = { onChangeThemeMode(mode) },
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
                         SettingsGroupRow(
                             icon = Icons.Rounded.VolumeUp,
                             badgeColor = Color(0xFFFF9F0A),
@@ -397,8 +433,8 @@ fun SettingsSheet(
                 "voice" -> {
                     Text("Appearance Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("dark" to "Dark", "light" to "Light", "system" to "System").forEach { (mode, label) ->
-                            val active = themeMode == mode
+                        listOf("dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
+                            val active = (themeMode != "light" && mode == "dark") || themeMode == mode
                             Surface(
                                 onClick = { onChangeThemeMode(mode) },
                                 shape = OneCoreTokens.Radii.Pill,
@@ -554,6 +590,7 @@ fun SettingsSheet(
                 }
 
                 "accounts" -> {
+                    var customProvider by remember { mutableStateOf("") }
                     manifest.providers
                         .filterNot { it.provider.equals("github", ignoreCase = true) }
                         .forEach { cred ->
@@ -580,6 +617,40 @@ fun SettingsSheet(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (cred.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
+                        }
+                    }
+                    Surface(
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Add Custom Token", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Add multiple tokens (e.g. telegram, whatsapp, render, vercel, openai, cloudflare).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedTextField(
+                                value = customProvider,
+                                onValueChange = { customProvider = it },
+                                label = { Text("Service / Provider name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = {
+                                    val clean = customProvider.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")
+                                    if (clean.isNotBlank()) {
+                                        customProvider = ""
+                                        onRequestToken(clean)
+                                    }
+                                },
+                                enabled = customProvider.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Add Token")
                             }
                         }
                     }

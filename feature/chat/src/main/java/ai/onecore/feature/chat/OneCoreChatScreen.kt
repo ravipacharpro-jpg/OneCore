@@ -583,7 +583,18 @@ fun OneCoreChatScreen(
         if (messages.isNotEmpty() && !listState.isScrollInProgress) {
             val total = listState.layoutInfo.totalItemsCount
             if (total > 0) {
-                listState.animateScrollToItem(total - 1)
+                listState.animateScrollToItem(total - 1, 100_000)
+            }
+        }
+    }
+
+    LaunchedEffect(displayedStreamText.length / 20, liveSteps.size, isRunning) {
+        if (isRunning && !listState.isScrollInProgress) {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (total > 0 && lastVisible >= (total - 2).coerceAtLeast(0)) {
+                listState.scrollToItem(total - 1, 100_000)
             }
         }
     }
