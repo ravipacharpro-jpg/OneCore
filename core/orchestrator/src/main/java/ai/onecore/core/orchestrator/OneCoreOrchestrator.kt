@@ -443,6 +443,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 msg.optJSONObject("retry")?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
                     lastRetryErr = it
                 }
+                val directErr = msg.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                    ?: msg.optJSONObject("error")?.optJSONObject("data")?.optString("message")?.takeIf { it.isNotBlank() }
+                if (directErr != null) {
+                    lastRetryErr = directErr
+                }
                 val msgId = msg.optString("id").ifBlank { "msg_$i" }
                 if (msgId in priorMsgIds) continue
                 val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L

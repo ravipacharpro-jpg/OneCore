@@ -369,7 +369,7 @@ fun SettingsSheet(
                 "voice" -> {
                     Text("Text Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Small" to 0.9f, "Default" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
+                        listOf("XS" to 0.8f, "Small" to 0.9f, "Medium" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
                             val active = kotlin.math.abs(chatFontScale - scale) < 0.03f
                             Surface(
                                 onClick = { onChangeFontScale(scale) },

@@ -76,7 +76,13 @@ object OneCoreAdbPairManager {
                 mgr.resolveService(service, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        val host = serviceInfo.host?.hostAddress ?: return
+                        val ipv4 = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            serviceInfo.hostAddresses.firstOrNull { it is java.net.Inet4Address }?.hostAddress
+                        } else {
+                            @Suppress("DEPRECATION")
+                            (serviceInfo.host as? java.net.Inet4Address)?.hostAddress
+                        }
+                        val host = ipv4 ?: "127.0.0.1"
                         if (serviceInfo.port > 0) onFound(host, serviceInfo.port)
                     }
                 })
@@ -144,10 +150,15 @@ object OneCoreAdbPairManager {
             return msg
         }
         val homeDir = File(context.filesDir, "onecore-home")
-        val pairOut = runAdb(adbBin, homeDir, "pair", target, cleanCode)
+        val pairPort = target.substringAfterLast(":")
+        val pairTarget = "127.0.0.1:$pairPort"
+        runAdb(adbBin, homeDir, "start-server")
+        val pairOut = runAdb(adbBin, homeDir, "pair", pairTarget, cleanCode)
         val connectTarget = _discoveredConnectTarget.value
         val finalMsg = if (!connectTarget.isNullOrBlank()) {
-            val connOut = runAdb(adbBin, homeDir, "connect", connectTarget)
+            val connectPort = connectTarget.substringAfterLast(":")
+            Thread.sleep(500)
+            val connOut = runAdb(adbBin, homeDir, "connect", "127.0.0.1:$connectPort")
             "$pairOut\n$connOut".trim()
         } else {
             pairOut
