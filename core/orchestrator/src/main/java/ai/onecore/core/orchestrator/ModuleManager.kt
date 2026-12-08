@@ -53,12 +53,21 @@ class ModuleManager(
     val modules: StateFlow<List<ManagedModuleInfo>> = _modules.asStateFlow()
 
     private fun loadInitialStates(): List<ManagedModuleInfo> = ManagedModuleId.entries.map { mod ->
-        val installedVer = prefs.getString("ver_${mod.id}", null)
-        val pendingUpdate = prefs.getString("upd_${mod.id}", null)
         val binaryPresent = when (mod) {
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
             ManagedModuleId.OBSCURA -> true
+        }
+        val installedVer = prefs.getString("ver_${mod.id}", null) ?: when {
+            mod == ManagedModuleId.LINUX_ENV && binaryPresent -> "termux-bootstrap"
+            mod == ManagedModuleId.OPENCODE && binaryPresent -> "opencode-cli"
+            else -> null
+        }
+        val pendingUpdate = if (mod.githubRepo == null) {
+            prefs.edit().remove("upd_${mod.id}").apply()
+            null
+        } else {
+            prefs.getString("upd_${mod.id}", null)
         }
         val state = if (!installedVer.isNullOrBlank() && binaryPresent) {
             ModuleInstallState.Installed(installedVer, pendingUpdate)
@@ -288,8 +297,11 @@ class ModuleManager(
         tmpZip.delete()
 
         return if (extracted && File(bridge.prefixDir, "bin/bash").exists()) {
-            prefs.edit().putString("ver_${ManagedModuleId.LINUX_ENV.id}", "termux-bootstrap").apply()
-            setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Installed(version = "termux-bootstrap"))
+            prefs.edit()
+                .putString("ver_${ManagedModuleId.LINUX_ENV.id}", "termux-bootstrap")
+                .remove("upd_${ManagedModuleId.LINUX_ENV.id}")
+                .apply()
+            setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Installed(version = "termux-bootstrap", updateVersion = null))
             true
         } else {
             setState(ManagedModuleId.LINUX_ENV, ModuleInstallState.Failed("Bootstrap extraction failed."))
