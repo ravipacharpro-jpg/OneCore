@@ -27,9 +27,12 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
 
     fun findGeminiBinary(): File? {
         val candidates = listOf(
-            File(bridge.prefixDir, "bin/gemini"),
-            File(bridge.homeDir, ".npm-global/bin/gemini"),
+            File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli/bundle/gemini.js"),
+            File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli/dist/index.js"),
+            File(bridge.prefixDir, "lib/node_modules/@google/gemini-cli/bundle/gemini.js"),
             File(bridge.prefixDir, "lib/node_modules/@google/gemini-cli/dist/index.js"),
+            File(bridge.homeDir, ".npm-global/bin/gemini"),
+            File(bridge.prefixDir, "bin/gemini"),
         )
         return candidates.firstOrNull { it.exists() }
     }
@@ -101,15 +104,23 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
             findGeminiBinary()?.let { return@runCatching it }
             val bash = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
             val nodeBin = File(bridge.prefixDir, "bin/node")
-            if (!nodeBin.exists()) {
-                onStatus("Installing Node.js runtime...")
-                val pkgRes = runShell(bash, "pkg update -y && pkg install -y nodejs-lts")
-                if (pkgRes.first != 0) error("Failed to install nodejs-lts: ${pkgRes.second.takeLast(300)}")
+            val npmBin = File(bridge.prefixDir, "bin/npm")
+            val npmCliJs = File(bridge.prefixDir, "lib/node_modules/npm/bin/npm-cli.js")
+            if (!nodeBin.exists() || (!npmBin.exists() && !npmCliJs.exists())) {
+                onStatus("Installing Node.js & npm runtime...")
+                val pkgRes = runShell(bash, "pkg update -y && (pkg install -y nodejs-lts || pkg install -y nodejs)")
+                if (pkgRes.first != 0) error("Failed to install nodejs: ${pkgRes.second.takeLast(300)}")
+            }
+            if (!nodeBin.exists()) error("node binary missing after install")
+            val npmCmd = when {
+                npmCliJs.exists() -> "\"${nodeBin.absolutePath}\" \"${npmCliJs.absolutePath}\""
+                npmBin.exists() -> "\"${npmBin.absolutePath}\""
+                else -> error("npm missing after nodejs install")
             }
             onStatus("Installing @google/gemini-cli...")
             val npmRes = runShell(
                 bash,
-                "npm config set prefix \"${bridge.homeDir.absolutePath}/.npm-global\" && npm install -g @google/gemini-cli",
+                "$npmCmd config set prefix \"${bridge.homeDir.absolutePath}/.npm-global\" && $npmCmd install -g @google/gemini-cli",
             )
             if (npmRes.first != 0) error("Failed to install @google/gemini-cli: ${npmRes.second.takeLast(300)}")
             findGeminiBinary() ?: error("gemini binary not found after install")
