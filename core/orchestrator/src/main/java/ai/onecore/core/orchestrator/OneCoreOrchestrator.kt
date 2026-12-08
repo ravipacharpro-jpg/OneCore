@@ -302,7 +302,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
-            readTimeout = 60000
+            readTimeout = 0
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
@@ -318,18 +318,27 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
         var lastRetryErr: String? = null
         var lastStreamed = ""
+        var lastToolCount = 0
         var stablePolls = 0
-        repeat(240) {
-            delay(180)
+        var silentPolls = 0
+        while (silentPolls < 3600) {
+            delay(250)
             val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000
                 readTimeout = 6000
                 bridge.applyAuth(this)
             }
-            if (listConn.responseCode !in 200..299) return@repeat
+            if (listConn.responseCode !in 200..299) {
+                silentPolls++
+                continue
+            }
             val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
-            val arr = listJson.optJSONArray("data") ?: return@repeat
+            val arr = listJson.optJSONArray("data")
+            if (arr == null) {
+                silentPolls++
+                continue
+            }
             var sessionIdle = false
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i) ?: continue
@@ -337,6 +346,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     sessionIdle = true
                     break
                 }
+            }
+            if (!sessionIdle) {
+                silentPolls = 0
+            } else {
+                silentPolls++
             }
             for (i in 0 until arr.length()) {
                 val msg = arr.optJSONObject(i) ?: continue
@@ -362,11 +376,16 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     val t = p.optString("text").ifBlank { p.optString("content") }
                     if (t.isNotBlank()) textBuf.append(t)
                 }
+                if (toolSteps.size != lastToolCount) {
+                    lastToolCount = toolSteps.size
+                    silentPolls = 0
+                }
                 val finalText = textBuf.toString().trim()
                 if (finalText.isNotBlank()) {
                     if (finalText != lastStreamed) {
                         lastStreamed = finalText
                         stablePolls = 0
+                        silentPolls = 0
                         onDelta(finalText)
                     } else {
                         stablePolls++
@@ -379,6 +398,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     }
                 }
             }
+        }
+        if (lastStreamed.isNotBlank()) {
+            return@runCatching LocalOpenCodeOutcome(text = lastStreamed, toolSteps = emptyList())
         }
         error(lastRetryErr ?: "Timed out waiting for OpenCode response")
     }

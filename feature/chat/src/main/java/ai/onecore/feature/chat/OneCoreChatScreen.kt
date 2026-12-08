@@ -185,6 +185,18 @@ private fun isImageUpload(upload: AttachedUpload): Boolean {
     return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")
 }
 
+private fun truncateFileName(name: String, maxLen: Int = 22): String {
+    if (name.length <= maxLen) return name
+    val dot = name.lastIndexOf('.')
+    return if (dot in 1 until name.length - 1 && name.length - dot <= 6) {
+        val ext = name.substring(dot)
+        val keep = (maxLen - ext.length - 3).coerceAtLeast(4)
+        "${name.take(keep)}...$ext"
+    } else {
+        "${name.take(maxLen - 3)}..."
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OneCoreChatScreen(
@@ -613,18 +625,6 @@ fun OneCoreChatScreen(
         }
     }
 
-    fun truncateFileName(name: String, maxLen: Int = 22): String {
-        if (name.length <= maxLen) return name
-        val dot = name.lastIndexOf('.')
-        return if (dot in 1 until name.length - 1 && name.length - dot <= 6) {
-            val ext = name.substring(dot)
-            val keep = (maxLen - ext.length - 3).coerceAtLeast(4)
-            "${name.take(keep)}...$ext"
-        } else {
-            "${name.take(maxLen - 3)}..."
-        }
-    }
-
     fun sendCurrentMessage() {
         val rawText = input.text.trim()
         if ((rawText.isEmpty() && attachedFiles.isEmpty()) || isRunning) return
@@ -938,22 +938,54 @@ fun OneCoreChatScreen(
                             }
                         } else if (isRunning && displayedStreamText.isBlank()) {
                             item(key = "typing-pill") {
+                                val lastUserPrompt = messages.lastOrNull { it.isUser }?.text.orEmpty().lowercase()
+                                val ackText = when {
+                                    messages.lastOrNull { it.isUser }?.imagePath != null ||
+                                        lastUserPrompt.contains("image") || lastUserPrompt.contains("photo") || lastUserPrompt.contains("edit") ->
+                                        "Got it — reviewing your image and working on it now. One moment..."
+                                    listOf("code", "python", "bot", "script", "app", "build", "fix", "function", "html", "kotlin").any { lastUserPrompt.contains(it) } ->
+                                        "Got it — I'm writing the code for you now. Give me a moment..."
+                                    else ->
+                                        "On it — working on your request now, just a moment..."
+                                }
+                                var elapsedSec by remember { mutableIntStateOf(0) }
+                                LaunchedEffect(Unit) {
+                                    while (true) {
+                                        delay(1000L)
+                                        elapsedSec++
+                                    }
+                                }
+                                val stageStatus = when {
+                                    elapsedSec < 5 -> null
+                                    elapsedSec < 11 -> "Drafting the structure and logic · ${elapsedSec}s"
+                                    elapsedSec < 20 -> "Refining details and verifying output · ${elapsedSec}s"
+                                    else -> "Still working on a thorough reply · ${elapsedSec}s"
+                                }
                                 Surface(
-                                    shape = OneCoreTokens.Radii.Pill,
+                                    shape = OneCoreTokens.Radii.Card,
                                     color = MaterialTheme.colorScheme.surfaceVariant,
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                                        Text(
-                                            text = "Thinking...",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                                            Text(
+                                                text = ackText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            if (stageStatus != null) {
+                                                Text(
+                                                    text = stageStatus,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
