@@ -24,15 +24,21 @@ import ai.onecore.core.vault.TokenRequestPayload
 import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +66,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -72,6 +79,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -126,9 +134,18 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private data class AttachedUpload(
+    val name: String,
+    val localPath: String,
+    val mimeType: String,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,6 +179,7 @@ fun OneCoreChatScreen(
     var activeRunJob by remember { mutableStateOf<Job?>(null) }
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
+    val attachedFiles = remember { mutableStateListOf<AttachedUpload>() }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -210,6 +228,59 @@ fun OneCoreChatScreen(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val uploadDir = File(bridge.workspaceDir, "uploads").apply { mkdirs() }
+            uris.forEach { uri ->
+                runCatching {
+                    val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+                    var displayName = "file_${System.currentTimeMillis()}"
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                        }
+                    }
+                    val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    val dest = File(uploadDir, safeName)
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    withContext(Dispatchers.Main) {
+                        if (attachedFiles.none { it.localPath == dest.absolutePath }) {
+                            attachedFiles.add(AttachedUpload(name = displayName, localPath = dest.absolutePath, mimeType = mime))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val voiceInputLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.trim()
+            if (!spoken.isNullOrBlank()) {
+                val merged = if (input.text.isBlank()) spoken else "${input.text.trimEnd()} $spoken"
+                input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                runCatching { composerFocus.requestFocus() }
+            }
+        }
+    }
+
+    fun launchVoiceInput() {
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your message...")
+        }
+        runCatching { voiceInputLauncher.launch(intent) }
+    }
 
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     var ttsReady by remember { mutableStateOf(false) }
@@ -404,10 +475,18 @@ fun OneCoreChatScreen(
     }
 
     fun sendCurrentMessage() {
-        val text = input.text.trim()
-        if (text.isEmpty() || isRunning) return
+        val rawText = input.text.trim()
+        if ((rawText.isEmpty() && attachedFiles.isEmpty()) || isRunning) return
+        val files = attachedFiles.toList()
+        attachedFiles.clear()
         input = TextFieldValue("")
-        dispatchPrompt(text)
+        val fullPrompt = if (files.isEmpty()) {
+            rawText
+        } else {
+            val header = files.joinToString("\n") { "[Attached ${it.mimeType}: ${it.localPath}]" }
+            if (rawText.isEmpty()) "Analyze the attached files:\n$header" else "$header\n\n$rawText"
+        }
+        dispatchPrompt(fullPrompt)
     }
 
     ModalNavigationDrawer(
@@ -582,9 +661,13 @@ fun OneCoreChatScreen(
                     onValueChange = { input = it },
                     isRunning = isRunning,
                     isEditing = editingIndex != null,
-                    enabled = input.text.isNotBlank(),
+                    attachedFiles = attachedFiles.toList(),
+                    enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
                     activeAgent = activeAgent,
                     focusRequester = composerFocus,
+                    onAttachClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                    onRemoveAttachment = { path -> attachedFiles.removeAll { it.localPath == path } },
+                    onMicClick = ::launchVoiceInput,
                     onCancelEdit = {
                         editingIndex = null
                         input = TextFieldValue("")
@@ -912,9 +995,13 @@ private fun OneCoreComposer(
     onValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     isEditing: Boolean,
+    attachedFiles: List<AttachedUpload>,
     enabled: Boolean,
     activeAgent: AgentKind,
     focusRequester: FocusRequester,
+    onAttachClick: () -> Unit,
+    onRemoveAttachment: (String) -> Unit,
+    onMicClick: () -> Unit,
     onCancelEdit: () -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
@@ -945,13 +1032,56 @@ private fun OneCoreComposer(
                     }
                 }
             }
+            if (attachedFiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    attachedFiles.forEach { f ->
+                        Surface(
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(f.name, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                Icon(
+                                    Icons.Rounded.Close,
+                                    contentDescription = "Remove attachment",
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clickable { onRemoveAttachment(f.localPath) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                IconButton(
+                    onClick = onAttachClick,
+                    enabled = !isRunning,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.AttachFile,
+                        contentDescription = "Attach image, video, or file",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 OutlinedTextField(
                     value = value,
                     onValueChange = onValueChange,
@@ -968,6 +1098,17 @@ private fun OneCoreComposer(
                         .weight(1f)
                         .focusRequester(focusRequester),
                 )
+                IconButton(
+                    onClick = onMicClick,
+                    enabled = !isRunning,
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Mic,
+                        contentDescription = "Voice input",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 Surface(
                     onClick = if (isRunning) onStop else onSend,
                     enabled = isRunning || enabled,
