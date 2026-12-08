@@ -89,6 +89,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -1704,7 +1705,7 @@ private fun OneCoreTopBar(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
-                                imageVector = androidx.compose.material.icons.Icons.Rounded.AccountCircle,
+                                imageVector = Icons.Rounded.AccountCircle,
                                 contentDescription = "Google Accounts",
                                 tint = if (!activeGoogleEmail.isNullOrBlank()) {
                                     MaterialTheme.colorScheme.primary
