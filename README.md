@@ -1,10 +1,11 @@
 <div align="center">
 
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="OneCore" width="88" />
+
 # OneCore
 
 **An isolated, autonomous AI workspace and coding studio for Android.**
 
-[![Build OneCore Debug APK](https://github.com/ravipacharpro-jpg/OneCore/actions/workflows/ci.yml/badge.svg)](https://github.com/ravipacharpro-jpg/OneCore/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/Platform-Android%20ARM64-30D158?style=flat-square)
 ![Runtime](https://img.shields.io/badge/Runtime-OpenCode%20%2B%20Go%20Bridge-0A84FF?style=flat-square)
 
