@@ -316,7 +316,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
-            readTimeout = 35000
+            readTimeout = 50000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
@@ -325,6 +325,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val sessionId = if (!existingSessionId.isNullOrBlank()) {
             existingSessionId
         } else {
+            onStep(AgentStep(id = "opencode-boot", title = "OpenCode", detail = "Starting engine...", state = TaskStepState.RUNNING))
             var createConn = openSession()
             if (createConn.responseCode !in 200..299) {
                 delay(1500)
@@ -334,6 +335,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
             val sid = (createJson.optJSONObject("data") ?: createJson).optString("id")
             if (sid.isBlank()) error("OpenCode returned empty session ID")
+            onStep(AgentStep(id = "opencode-boot", title = "OpenCode", detail = "Engine ready", state = TaskStepState.COMPLETED))
             sid
         }
         onSession(sessionId)
@@ -341,7 +343,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val priorMsgIds = HashSet<String>()
         if (!existingSessionId.isNullOrBlank()) {
             runCatching {
-                val snapConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?antigem_preview=1").openConnection() as HttpURLConnection).apply {
+                val snapConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 3000
                     readTimeout = 5000
@@ -371,7 +373,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             }
             val modelBody = JSONObject().put(
                 "model",
-                JSONObject().put("providerID", selectedModel.providerId).put("modelID", selectedModel.modelId),
+                JSONObject().put("providerID", selectedModel.providerId).put("id", selectedModel.modelId),
             )
             modelConn.outputStream.use { it.write(modelBody.toString().toByteArray(Charsets.UTF_8)) }
             runCatching { modelConn.responseCode }
@@ -458,67 +460,50 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     }
                 }
             }
-            try {
-                var promptPosted = false
-                var lastPostErr: Throwable? = null
+            val postJob = launch(Dispatchers.IO) {
                 val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
                 val safePrompt = if (agentMode == "plan") {
                     "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files or run mutating commands.]\n\n$trimmedPrompt"
                 } else {
                     trimmedPrompt
                 }
-                val v2Body = JSONObject().apply {
-                    put("parts", JSONArray().put(JSONObject().put("type", "text").put("text", safePrompt)))
+                val body = JSONObject().put("text", safePrompt).apply {
                     put("agent", agentMode)
-                    if (selectedModel != null) {
-                        put(
-                            "model",
-                            JSONObject()
-                                .put("providerID", selectedModel.providerId)
-                                .put("modelID", selectedModel.modelId),
-                        )
-                    }
                     if (reasoningLevel != "Auto") {
                         put("variant", reasoningLevel.lowercase())
+                        put("reasoningEffort", reasoningLevel.lowercase())
                     }
                 }
+                var promptPosted = false
+                var lastErr: String? = null
                 for (attempt in 0..2) {
                     val res = runCatching {
-                        val asyncConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt_async").openConnection() as HttpURLConnection).apply {
+                        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
                             requestMethod = "POST"
                             connectTimeout = 5000
-                            readTimeout = 12000
+                            readTimeout = 0
                             doOutput = true
                             setRequestProperty("Content-Type", "application/json")
                             bridge.applyAuth(this)
                         }
-                        asyncConn.outputStream.use { it.write(v2Body.toString().toByteArray(Charsets.UTF_8)) }
-                        val asyncCode = asyncConn.responseCode
-                        if (asyncCode == 404) {
-                            val fallbackConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "POST"
-                                connectTimeout = 5000
-                                readTimeout = 0
-                                doOutput = true
-                                setRequestProperty("Content-Type", "application/json")
-                                bridge.applyAuth(this)
-                            }
-                            fallbackConn.outputStream.use { it.write(v2Body.toString().toByteArray(Charsets.UTF_8)) }
-                            val code = fallbackConn.responseCode
-                            if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
-                        } else if (asyncCode !in 200..299) {
-                            error("OpenCode rejected prompt (HTTP $asyncCode)")
-                        }
+                        promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        val code = promptConn.responseCode
+                        if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
                     }
                     if (res.isSuccess) {
                         promptPosted = true
                         break
                     }
-                    lastPostErr = res.exceptionOrNull()
+                    lastErr = res.exceptionOrNull()?.message
                     if (attempt < 2) delay(1000L * (attempt + 1))
                 }
-                if (!promptPosted) throw (lastPostErr ?: IllegalStateException("Failed to reach OpenCode"))
-
+                if (!promptPosted) {
+                    sseError.compareAndSet(null, lastErr ?: "Failed to reach OpenCode")
+                    sseIdle.set(true)
+                }
+                wakeChannel.trySend(Unit)
+            }
+            try {
                 while (silentPolls < 3600) {
                     val rt = Runtime.getRuntime()
                     val usedPct = (rt.totalMemory() - rt.freeMemory()).toFloat() / rt.maxMemory().coerceAtLeast(1L).toFloat()
@@ -528,7 +513,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         else -> 200L
                     }
                     withTimeoutOrNull(pollDelayMs) { wakeChannel.receive() }
-                    val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?antigem_preview=1").openConnection() as HttpURLConnection).apply {
+                    val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 3000
                         readTimeout = 6000
@@ -700,6 +685,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 }
                 error(sseError.get() ?: lastRetryErr ?: "Timed out waiting for OpenCode response")
             } finally {
+                postJob.cancel()
                 sseJob.cancel()
             }
         }
