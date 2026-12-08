@@ -545,7 +545,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     var latestCompletedAt = 0L
                     var hasLatestAssistant = false
                     val allToolSteps = mutableListOf<AgentStep>()
-                    for (i in 0 until arr.length()) {
+                    for (i in (arr.length() - 1) downTo 0) {
                         val msg = arr.optJSONObject(i) ?: continue
                         val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
                         if (roleOrType != "assistant") continue
