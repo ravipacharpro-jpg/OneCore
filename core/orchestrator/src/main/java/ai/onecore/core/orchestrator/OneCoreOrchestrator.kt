@@ -140,12 +140,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Local OpenCode bridge is still starting. Please send your message again in a moment.", steps = listOf(failStep))))
                 return@flow
             }
+            val liveCtx = buildLiveRuntimeContext(bridge, manifest, agentMode, tokenProvider)
             val localRes = runLocalOpenCode(
                 prompt = prompt,
                 bridge = bridge,
                 selectedModel = selectedModel,
                 reasoningLevel = reasoningLevel,
                 agentMode = agentMode,
+                liveContext = liveCtx,
                 existingSessionId = existingSessionId,
                 onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
                 onStep = { emit(OrchestratorEvent.StepUpdate(it)) },
@@ -307,12 +309,66 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
     }
 
+    private fun buildLiveRuntimeContext(
+        bridge: BridgeProcessManager,
+        manifest: CapabilityManifest,
+        agentMode: String,
+        tokenProvider: (String) -> String?,
+    ): String {
+        val binDir = File(bridge.prefixDir, "bin")
+        val toolsToCheck = listOf("bash", "git", "pkg", "python", "python3", "node", "npx", "adb", "obscura", "craft-plus", "analyzeHeadless")
+        val installedTools = mutableListOf<String>()
+        val missingTools = mutableListOf<String>()
+        toolsToCheck.forEach { t ->
+            if (File(binDir, t).exists()) installedTools.add(t) else missingTools.add(t)
+        }
+        val githubConnected = !tokenProvider("github").isNullOrBlank()
+        val mcpSummary = runCatching {
+            val cfg = File(bridge.homeDir, ".config/opencode/opencode.json")
+            if (!cfg.exists()) return@runCatching "none"
+            val mcp = JSONObject(cfg.readText()).optJSONObject("mcp") ?: return@runCatching "none"
+            val items = mutableListOf<String>()
+            val keys = mcp.keys()
+            while (keys.hasNext()) {
+                val name = keys.next()
+                val obj = mcp.optJSONObject(name) ?: continue
+                val en = obj.optBoolean("enabled", true)
+                val cmd0 = obj.optJSONArray("command")?.optString(0).orEmpty()
+                val binReady = cmd0.isBlank() || File(binDir, cmd0).exists()
+                val status = when {
+                    !en -> "disabled"
+                    !binReady -> "enabled (missing '$cmd0' -> install via pkg)"
+                    else -> "enabled & ready"
+                }
+                items.add("$name: $status")
+            }
+            if (items.isEmpty()) "none" else items.joinToString("; ")
+        }.getOrDefault("unknown")
+        val adbStatus = OneCoreAdbPairManager.status.value
+        val workspacePath = File(bridge.homeDir, "workspace").absolutePath
+        return buildString {
+            append("[LIVE RUNTIME STATUS:\n")
+            append("- Mode: ${if (agentMode == "plan") "Plan (read-only analysis)" else "Build (full file & command execution)"}\n")
+            append("- App Permissions: ${manifest.summaryLine()}\n")
+            append("- Workspace: $workspacePath (Phone storage /sdcard also accessible)\n")
+            append("- Installed CLI tools: ${installedTools.ifEmpty { listOf("none") }.joinToString(", ")}\n")
+            if (missingTools.isNotEmpty()) {
+                append("- Missing CLI tools (installable via `pkg install <name>`): ${missingTools.joinToString(", ")}\n")
+            }
+            append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
+            append("- Wireless ADB: $adbStatus\n")
+            append("- MCP Servers: $mcpSummary\n")
+            append("]")
+        }
+    }
+
     private suspend fun runLocalOpenCode(
         prompt: String,
         bridge: BridgeProcessManager,
         selectedModel: ModelOption?,
         reasoningLevel: String,
         agentMode: String,
+        liveContext: String = "",
         existingSessionId: String? = null,
         onSession: suspend (String) -> Unit,
         onStep: suspend (AgentStep) -> Unit,
@@ -486,10 +542,19 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             val postJob = ioScope.launch {
                 try {
                 val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
-                val safePrompt = if (agentMode == "plan") {
-                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]\n\n$trimmedPrompt"
+                val modeHeader = if (agentMode == "plan") {
+                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]"
                 } else {
-                    "[BUILD MODE: Full execution mode enabled. Read, edit, write files, and run commands directly to complete the task.]\n\n$trimmedPrompt"
+                    "[BUILD MODE: Full execution mode enabled. Read, edit, write files, and run commands directly to complete the task.]"
+                }
+                val safePrompt = buildString {
+                    append(modeHeader)
+                    if (liveContext.isNotBlank()) {
+                        append('\n')
+                        append(liveContext)
+                    }
+                    append("\n\n")
+                    append(trimmedPrompt)
                 }
                 val body = JSONObject().put("text", safePrompt).apply {
                     put("agent", agentMode)

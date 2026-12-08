@@ -320,6 +320,7 @@ class ModuleManager(
                 }
                 ManagedModuleId.OBSCURA -> {
                     File(bridge.prefixDir, "bin/obscura").delete()
+                    File(bridge.prefixDir, "bin/obscura.elf").delete()
                     File(bridge.homeDir, ".obscura").deleteRecursively()
                 }
                 ManagedModuleId.ADB_TOOLS -> {
@@ -469,7 +470,8 @@ class ModuleManager(
         }
         setState(ManagedModuleId.OBSCURA, ModuleInstallState.Installing)
         val binDir = File(bridge.prefixDir, "bin").apply { mkdirs() }
-        val outBin = File(binDir, "obscura")
+        val outBin = File(binDir, "obscura.elf")
+        val wrapperBin = File(binDir, "obscura")
         File(bridge.homeDir, ".obscura").mkdirs()
 
         val extracted = runCatching {
@@ -505,6 +507,15 @@ class ModuleManager(
         tmpTarGz.delete()
 
         return if (extracted && outBin.exists()) {
+            val loader = File(bridge.prefixDir, "glibc/lib/ld-linux-aarch64.so.1")
+            if (loader.exists()) {
+                val wrapper = "#!/system/bin/sh\nexec \"${loader.absolutePath}\" --library-path \"${bridge.prefixDir.absolutePath}/glibc/lib:${bridge.prefixDir.absolutePath}/lib\" \"${outBin.absolutePath}\" \"\$@\"\n"
+                wrapperBin.writeText(wrapper)
+                wrapperBin.setExecutable(true, false)
+            } else {
+                outBin.copyTo(wrapperBin, overwrite = true)
+                wrapperBin.setExecutable(true, false)
+            }
             prefs.edit()
                 .putString("ver_${ManagedModuleId.OBSCURA.id}", tag)
                 .remove("upd_${ManagedModuleId.OBSCURA.id}")

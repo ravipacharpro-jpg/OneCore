@@ -2,11 +2,13 @@ package ai.onecore.feature.chat
 
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
+import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.OneCoreAdbPairManager
 import ai.onecore.core.vault.CapabilityManifest
+import ai.onecore.core.vault.VaultRepository
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -810,11 +812,18 @@ private fun McpServersSection() {
                     put("command", JSONArray(parts))
                 }
             }
+            if (!remote && name.trim() == "github" && enabled) {
+                VaultRepository(context.applicationContext).getToken("github")?.takeIf { it.isNotBlank() }?.let { tok ->
+                    entry.put("environment", JSONObject().put("GITHUB_PERSONAL_ACCESS_TOKEN", tok).put("GITHUB_TOKEN", tok))
+                }
+            }
+            if (name.trim() == "fetch") mcp.remove("web-fetch")
             mcp.put(name.trim(), entry)
             root.put("mcp", mcp)
             configFile.writeText(root.toString(2))
             servers = loadMcpMap()
-            statusMsg = "Saved '${name.trim()}' to opencode.json"
+            BridgeProcessManager(context.applicationContext).restartOpenCodeAsync()
+            statusMsg = "Saved '${name.trim()}' & restarting OpenCode..."
         }.onFailure { statusMsg = "Failed: ${it.message}" }
     }
 
@@ -825,6 +834,8 @@ private fun McpServersSection() {
             root.optJSONObject("mcp")?.remove(name)
             configFile.writeText(root.toString(2))
             servers = loadMcpMap()
+            BridgeProcessManager(context.applicationContext).restartOpenCodeAsync()
+            statusMsg = "Removed '$name' & restarting OpenCode..."
         }
     }
 
@@ -833,7 +844,7 @@ private fun McpServersSection() {
             Triple("obscura-browser", "Browser Automation (Obscura)", "obscura --mcp"),
             Triple("craft-anything", "Craft Anything (Reverse Engineering)", "craft-plus --mcp"),
             Triple("ghidra-arm64", "Ghidra ARM64 (Decompiler)", "analyzeHeadless"),
-            Triple("web-fetch", "Web Fetch (Live URLs)", "npx -y @modelcontextprotocol/server-fetch"),
+            Triple("fetch", "Web Fetch (Live URLs)", "npx -y @modelcontextprotocol/server-fetch"),
             Triple("github", "GitHub (Repos & Issues)", "npx -y @modelcontextprotocol/server-github"),
         )
     }

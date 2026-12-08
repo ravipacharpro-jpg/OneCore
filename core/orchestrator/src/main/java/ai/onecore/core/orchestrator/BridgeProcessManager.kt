@@ -1,5 +1,6 @@
 package ai.onecore.core.orchestrator
 
+import ai.onecore.core.vault.VaultRepository
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -111,6 +112,47 @@ class BridgeProcessManager(private val context: Context) {
         }
         loader.setExecutable(true, false)
         ensureDnsFiles()
+        ensureObscuraWrapper()
+    }
+
+    private fun ensureObscuraWrapper() {
+        runCatching {
+            val binDir = File(prefixDir, "bin")
+            val obscura = File(binDir, "obscura")
+            val obscuraElf = File(binDir, "obscura.elf")
+            val loader = File(prefixDir, "glibc/lib/ld-linux-aarch64.so.1")
+            if (obscura.exists() && !obscuraElf.exists() && obscura.length() > 1024L) {
+                val head = ByteArray(4)
+                obscura.inputStream().use { it.read(head) }
+                if (head[0] == 0x7f.toByte() && head[1] == 'E'.code.toByte() && head[2] == 'L'.code.toByte() && head[3] == 'F'.code.toByte()) {
+                    obscura.renameTo(obscuraElf)
+                    obscuraElf.setExecutable(true, false)
+                }
+            }
+            if (obscuraElf.exists() && loader.exists()) {
+                val wrapper = "#!/system/bin/sh\nexec \"${loader.absolutePath}\" --library-path \"${prefixDir.absolutePath}/glibc/lib:${prefixDir.absolutePath}/lib\" \"${obscuraElf.absolutePath}\" \"\$@\"\n"
+                if (!obscura.exists() || obscura.readText() != wrapper) {
+                    obscura.writeText(wrapper)
+                    obscura.setExecutable(true, false)
+                }
+            }
+        }
+    }
+
+    fun restartOpenCodeAsync() {
+        scope.launch {
+            runCatching {
+                val conn = (URL("$BASE_URL/api/opencode/restart").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 3000
+                    readTimeout = 20000
+                    doOutput = true
+                    applyAuth(this)
+                }
+                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                conn.responseCode
+            }
+        }
     }
 
     private fun ensureDnsFiles() {
@@ -158,6 +200,13 @@ class BridgeProcessManager(private val context: Context) {
             put("LD_LIBRARY_PATH", "${prefixDir.absolutePath}/lib")
             put("SSL_CERT_FILE", "${prefixDir.absolutePath}/etc/tls/cert.pem")
             put("CURL_CA_BUNDLE", "${prefixDir.absolutePath}/etc/tls/cert.pem")
+            runCatching {
+                VaultRepository(context).getToken("github")?.takeIf { it.isNotBlank() }?.let { ghTok ->
+                    put("GITHUB_PERSONAL_ACCESS_TOKEN", ghTok)
+                    put("GITHUB_TOKEN", ghTok)
+                    put("GH_TOKEN", ghTok)
+                }
+            }
             put(
                 "PATH",
                 listOf(
