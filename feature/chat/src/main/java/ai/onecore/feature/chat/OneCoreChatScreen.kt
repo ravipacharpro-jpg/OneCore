@@ -5,6 +5,7 @@ import ai.onecore.core.design.OneCoreMarkdownText
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.AgentStep
+import ai.onecore.core.orchestrator.AppReleaseInfo
 import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
@@ -15,6 +16,7 @@ import ai.onecore.core.orchestrator.ModelOption
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreAgentService
+import ai.onecore.core.orchestrator.OneCoreAppUpdater
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
 import ai.onecore.core.orchestrator.OpenCodeIntegration
 import ai.onecore.core.orchestrator.OrchestratorEvent
@@ -29,6 +31,10 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -259,6 +265,39 @@ fun OneCoreChatScreen(
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var availableAppUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+    var isOnline by remember { mutableStateOf(true) }
+
+    DisposableEffect(context) {
+        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        fun refreshOnline() {
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            isOnline = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        }
+        refreshOnline()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { isOnline = true }
+            override fun onLost(network: Network) { refreshOnline() }
+        }
+        runCatching {
+            cm?.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(),
+                cb,
+            )
+        }
+        onDispose {
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val rel = OneCoreAppUpdater.checkForUpdate(context)
+        val dismissedAt = uiPrefs.getLong("dismissed_update_at", 0L)
+        if (rel != null && rel.publishedAtMs > dismissedAt) {
+            availableAppUpdate = rel
+        }
+    }
 
     LaunchedEffect(Unit) {
         val savedId = uiPrefs.getString("sel_model_id", null)
@@ -554,9 +593,9 @@ fun OneCoreChatScreen(
         }
         while (displayedStreamText.length < streamingText.length) {
             val remaining = streamingText.length - displayedStreamText.length
-            val step = (remaining / 5).coerceIn(1, 10)
+            val step = (remaining / 4).coerceIn(2, 14)
             displayedStreamText = streamingText.take(displayedStreamText.length + step)
-            delay(16L)
+            delay(14L)
         }
     }
 
@@ -840,6 +879,7 @@ fun OneCoreChatScreen(
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
                     agentMode = agentMode,
+                    isOnline = isOnline,
                     onToggleAgentMode = {
                         agentMode = if (agentMode == "build") "plan" else "build"
                         uiPrefs.edit().putString("agent_mode", agentMode).apply()
@@ -999,32 +1039,49 @@ fun OneCoreChatScreen(
                                     elapsedSec < 20 -> "Refining details and verifying output · ${elapsedSec}s"
                                     else -> "Still working on a thorough reply · ${elapsedSec}s"
                                 }
-                                Surface(
-                                    shape = OneCoreTokens.Radii.Card,
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                val shimmerTransition = rememberInfiniteTransition(label = "skeleton_shimmer")
+                                val shimmerAlpha by shimmerTransition.animateFloat(
+                                    initialValue = 0.16f,
+                                    targetValue = 0.42f,
+                                    animationSpec = infiniteRepeatable(tween(750), RepeatMode.Reverse),
+                                    label = "skeleton_alpha",
+                                )
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
-                                        Column(modifier = Modifier.weight(1f, fill = false)) {
-                                            Text(
-                                                text = ackText,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            if (stageStatus != null) {
-                                                Text(
-                                                    text = stageStatus,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = stageStatus ?: ackText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                     }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.92f)
+                                            .height(11.dp)
+                                            .clip(OneCoreTokens.Radii.Pill)
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.76f)
+                                            .height(11.dp)
+                                            .clip(OneCoreTokens.Radii.Pill)
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.52f)
+                                            .height(11.dp)
+                                            .clip(OneCoreTokens.Radii.Pill)
+                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)),
+                                    )
                                 }
                             }
                         }
@@ -1302,6 +1359,60 @@ fun OneCoreChatScreen(
             },
         )
     }
+    availableAppUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = {
+                if (updateDownloadPct == null) {
+                    uiPrefs.edit().putLong("dismissed_update_at", release.publishedAtMs).apply()
+                    availableAppUpdate = null
+                }
+            },
+            title = { Text(release.title) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = release.notes.ifBlank { "A new build from main is ready to install." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    updateDownloadPct?.let { pct ->
+                        LinearProgressIndicator(
+                            progress = { pct / 100f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text("Downloading update: $pct%", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = updateDownloadPct == null,
+                    onClick = {
+                        updateDownloadPct = 0
+                        scope.launch {
+                            OneCoreAppUpdater.downloadAndInstall(context, release) { pct ->
+                                updateDownloadPct = pct
+                            }
+                            updateDownloadPct = null
+                            availableAppUpdate = null
+                        }
+                    },
+                ) {
+                    Text(if (updateDownloadPct == null) "Download & Install" else "Downloading...")
+                }
+            },
+            dismissButton = {
+                if (updateDownloadPct == null) {
+                    TextButton(
+                        onClick = {
+                            uiPrefs.edit().putLong("dismissed_update_at", release.publishedAtMs).apply()
+                            availableAppUpdate = null
+                        },
+                    ) { Text("Later") }
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -1310,6 +1421,7 @@ private fun OneCoreTopBar(
     selectedModel: ModelOption?,
     reasoningLevel: String,
     agentMode: String,
+    isOnline: Boolean,
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
@@ -1357,6 +1469,20 @@ private fun OneCoreTopBar(
                             contentDescription = "Switch model",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (!isOnline) {
+                    Surface(
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                        modifier = Modifier.padding(end = 6.dp),
+                    ) {
+                        Text(
+                            text = "Offline",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -1663,13 +1789,12 @@ private fun MessageBubble(
             ManusTaskTimelineCard(steps = msg.steps, initiallyExpanded = false)
             Spacer(modifier = Modifier.height(6.dp))
         }
-        Surface(
-            shape = OneCoreTokens.Radii.Squircle,
-            color = if (msg.isUser) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant,
-            border = if (msg.isUser) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
-            if (msg.isUser) {
+        if (msg.isUser) {
+            Surface(
+                shape = OneCoreTokens.Radii.Squircle,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                modifier = Modifier.widthIn(max = 320.dp),
+            ) {
                 val userBmp = remember(msg.imagePath) {
                     msg.imagePath?.let { path ->
                         runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
@@ -1692,7 +1817,7 @@ private fun MessageBubble(
                         if (msg.text.isNotBlank()) {
                             Text(
                                 text = msg.text,
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
                             )
@@ -1701,44 +1826,47 @@ private fun MessageBubble(
                 } else {
                     Text(
                         text = msg.text,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     )
                 }
-            } else if (!msg.imagePath.isNullOrBlank()) {
-                val bmp = remember(msg.imagePath) {
-                    runCatching { BitmapFactory.decodeFile(msg.imagePath)?.asImageBitmap() }.getOrNull()
-                }
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp,
-                            contentDescription = msg.text,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp)
-                                .clip(OneCoreTokens.Radii.Card),
-                        )
-                    }
-                    if (msg.text.isNotBlank()) {
-                        OneCoreMarkdownText(
-                            markdown = msg.text,
-                            textColor = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                            richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
-                        )
-                    }
-                }
-            } else {
-                OneCoreMarkdownText(
-                    markdown = msg.text,
-                    textColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
-                )
             }
+        } else if (!msg.imagePath.isNullOrBlank()) {
+            val bmp = remember(msg.imagePath) {
+                runCatching { BitmapFactory.decodeFile(msg.imagePath)?.asImageBitmap() }.getOrNull()
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = msg.text,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .clip(OneCoreTokens.Radii.Card),
+                    )
+                }
+                if (msg.text.isNotBlank()) {
+                    OneCoreMarkdownText(
+                        markdown = msg.text,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                        richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
+                    )
+                }
+            }
+        } else {
+            OneCoreMarkdownText(
+                markdown = msg.text,
+                textColor = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+                richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
+            )
         }
         if (!msg.isUser && msg.attachmentPaths.isNotEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))

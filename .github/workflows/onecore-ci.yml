@@ -6,6 +6,9 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   android-debug-apk:
     name: Build OneCore Debug APK
@@ -36,3 +39,17 @@ jobs:
         with:
           name: onecore-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+      - name: Publish Rolling Latest Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          MSG=$(git log -1 --pretty=%s)
+          NOTES="Latest main build ($SHORT_SHA): $MSG"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release edit latest --title "OneCore Latest ($SHORT_SHA)" --notes "$NOTES"
+            gh release upload latest "$APK" --clobber
+          else
+            gh release create latest "$APK" --title "OneCore Latest ($SHORT_SHA)" --notes "$NOTES" --latest
+          fi
