@@ -97,10 +97,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,7 +116,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -167,11 +171,38 @@ fun OneCoreChatScreen(
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
+    var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
+    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Natural") ?: "Natural") }
+
     LaunchedEffect(Unit) {
+        val savedId = uiPrefs.getString("sel_model_id", null)
+        val savedPid = uiPrefs.getString("sel_model_provider", null)
+        val savedName = uiPrefs.getString("sel_model_name", null)
+        if (!savedId.isNullOrBlank() && !savedPid.isNullOrBlank() && !savedName.isNullOrBlank()) {
+            selectedModel = ModelOption(
+                providerId = savedPid,
+                modelId = savedId,
+                displayName = savedName,
+                isFree = uiPrefs.getBoolean("sel_model_free", true),
+                supportsReasoning = uiPrefs.getBoolean("sel_model_reason", false),
+            )
+        }
+        reasoningLevel = uiPrefs.getString("reasoning_level", "Auto") ?: "Auto"
+
         val dismissed = uiPrefs.getBoolean("setup_dismissed", false)
         val hasCore = moduleManager.isInstalled(ManagedModuleId.LINUX_ENV) && moduleManager.isInstalled(ManagedModuleId.OPENCODE)
         if (!dismissed && !hasCore) {
             showSetupSheet = true
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (moduleManager.isInstalled(ManagedModuleId.OPENCODE)) {
+            BridgeCatalog.warmUpOpenCode(bridge)
+            val m = BridgeCatalog.fetchOpenCodeModels(bridge)
+            if (m.isNotEmpty()) availableModels = m
+            val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
+            if (integ.isNotEmpty()) availableIntegrations = integ
         }
     }
 
@@ -224,7 +255,36 @@ fun OneCoreChatScreen(
             .trim()
         if (clean.isBlank()) return
         speakingMessageId = messageId
+        when (voicePreset) {
+            "Crisp" -> {
+                tts.setSpeechRate(1.06f)
+                tts.setPitch(1.12f)
+            }
+            "Warm" -> {
+                tts.setSpeechRate(0.94f)
+                tts.setPitch(0.88f)
+            }
+            "Fast" -> {
+                tts.setSpeechRate(1.25f)
+                tts.setPitch(1.0f)
+            }
+            else -> {
+                tts.setSpeechRate(1.0f)
+                tts.setPitch(1.0f)
+            }
+        }
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
+    }
+
+    fun loadModels() {
+        if (availableModels.isEmpty()) modelsLoading = true
+        scope.launch {
+            val m = BridgeCatalog.fetchOpenCodeModels(bridge)
+            if (m.isNotEmpty()) availableModels = m
+            val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
+            if (integ.isNotEmpty()) availableIntegrations = integ
+            modelsLoading = false
+        }
     }
 
     LaunchedEffect(messages.size, liveSteps.size) {
@@ -247,15 +307,6 @@ fun OneCoreChatScreen(
             val step = (remaining / 5).coerceIn(1, 10)
             displayedStreamText = streamingText.take(displayedStreamText.length + step)
             delay(16L)
-        }
-    }
-
-    fun loadModels() {
-        modelsLoading = true
-        scope.launch {
-            availableModels = BridgeCatalog.fetchOpenCodeModels(bridge)
-            availableIntegrations = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
-            modelsLoading = false
         }
     }
 
@@ -545,12 +596,16 @@ fun OneCoreChatScreen(
                         },
                     )
                 } else {
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.fillMaxSize(),
+                    val baseDensity = LocalDensity.current
+                    CompositionLocalProvider(
+                        LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * chatFontScale)
                     ) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                         items(messages.size, key = { messages[it].id }) { idx ->
                             val msg = messages[idx]
                             MessageBubble(
@@ -624,6 +679,7 @@ fun OneCoreChatScreen(
                                 }
                             }
                         }
+                        }
                     }
                 }
             }
@@ -635,6 +691,19 @@ fun OneCoreChatScreen(
             activeAgent = activeAgent,
             manifest = manifest,
             moduleInfos = moduleInfos,
+            chatFontScale = chatFontScale,
+            voicePreset = voicePreset,
+            onChangeFontScale = { scale ->
+                chatFontScale = scale
+                uiPrefs.edit().putFloat("font_scale", scale).apply()
+            },
+            onChangeVoicePreset = { preset ->
+                voicePreset = preset
+                uiPrefs.edit().putString("voice_preset", preset).apply()
+            },
+            onTestVoice = {
+                toggleSpeak("settings-test", "OneCore voice preview is ready.")
+            },
             onSelectAgent = { activeAgent = it },
             onInstallOrUpdateModule = { moduleManager.installOrUpdate(it) },
             onCheckUpdates = { moduleManager.checkUpdates() },
@@ -690,9 +759,21 @@ fun OneCoreChatScreen(
             isLoading = modelsLoading,
             selected = selectedModel,
             reasoningLevel = reasoningLevel,
-            onSelectReasoning = { reasoningLevel = it },
+            onSelectReasoning = {
+                reasoningLevel = it
+                uiPrefs.edit().putString("reasoning_level", it).apply()
+            },
             onSelect = {
                 selectedModel = it
+                if (it != null) {
+                    uiPrefs.edit()
+                        .putString("sel_model_provider", it.providerId)
+                        .putString("sel_model_id", it.modelId)
+                        .putString("sel_model_name", it.displayName)
+                        .putBoolean("sel_model_free", it.isFree)
+                        .putBoolean("sel_model_reason", it.supportsReasoning)
+                        .apply()
+                }
                 showModelSheet = false
             },
             onConnectProviderKey = { integrationId, key ->
@@ -1195,6 +1276,11 @@ private fun SettingsSheet(
     activeAgent: AgentKind,
     manifest: CapabilityManifest,
     moduleInfos: List<ManagedModuleInfo>,
+    chatFontScale: Float,
+    voicePreset: String,
+    onChangeFontScale: (Float) -> Unit,
+    onChangeVoicePreset: (String) -> Unit,
+    onTestVoice: () -> Unit,
     onSelectAgent: (AgentKind) -> Unit,
     onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
     onCheckUpdates: () -> Unit,
@@ -1281,6 +1367,66 @@ private fun SettingsSheet(
                             Text(verText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Display & Voice", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            Text("Text Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Small" to 0.9f, "Default" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
+                    val active = kotlin.math.abs(chatFontScale - scale) < 0.03f
+                    Surface(
+                        onClick = { onChangeFontScale(scale) },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("AI Voice Style", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(
+                    onClick = onTestVoice,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text("Test Voice", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Natural", "Crisp", "Warm", "Fast").forEach { preset ->
+                    val active = voicePreset == preset
+                    Surface(
+                        onClick = { onChangeVoicePreset(preset) },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = preset,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
                     }
                 }
             }

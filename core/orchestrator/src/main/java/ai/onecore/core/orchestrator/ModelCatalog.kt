@@ -24,12 +24,29 @@ data class OpenCodeIntegration(
 )
 
 object BridgeCatalog {
+    suspend fun warmUpOpenCode(bridge: BridgeProcessManager) = withContext(Dispatchers.IO) {
+        if (!bridge.awaitReady(10000L)) return@withContext
+        runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/start").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 4000
+                readTimeout = 20000
+                doOutput = true
+                bridge.applyAuth(this)
+            }
+            conn.outputStream.use { it.write("{}".toByteArray()) }
+            conn.responseCode
+        }
+    }
+
     suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
-        if (!bridge.awaitReady(8000L)) return@withContext emptyList()
-        val first = queryOpenCodeModelsOnce(bridge)
-        if (first.isNotEmpty()) return@withContext first
-        delay(1500)
-        queryOpenCodeModelsOnce(bridge)
+        if (!bridge.awaitReady(10000L)) return@withContext emptyList()
+        repeat(5) { attempt ->
+            val list = queryOpenCodeModelsOnce(bridge)
+            if (list.isNotEmpty()) return@withContext list
+            if (attempt < 4) delay(1200)
+        }
+        emptyList()
     }
 
     private fun queryOpenCodeModelsOnce(bridge: BridgeProcessManager): List<ModelOption> = runCatching {
@@ -73,11 +90,13 @@ object BridgeCatalog {
     }.getOrDefault(emptyList())
 
     suspend fun fetchOpenCodeIntegrations(bridge: BridgeProcessManager): List<OpenCodeIntegration> = withContext(Dispatchers.IO) {
-        if (!bridge.awaitReady(8000L)) return@withContext emptyList()
-        val first = queryIntegrationsOnce(bridge)
-        if (first.isNotEmpty()) return@withContext first
-        delay(1500)
-        queryIntegrationsOnce(bridge)
+        if (!bridge.awaitReady(10000L)) return@withContext emptyList()
+        repeat(4) { attempt ->
+            val list = queryIntegrationsOnce(bridge)
+            if (list.isNotEmpty()) return@withContext list
+            if (attempt < 3) delay(1200)
+        }
+        emptyList()
     }
 
     private fun queryIntegrationsOnce(bridge: BridgeProcessManager): List<OpenCodeIntegration> = runCatching {
