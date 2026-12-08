@@ -1,8 +1,6 @@
 package ai.onecore.core.orchestrator
 
 import android.content.Context
-import android.content.Intent
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -60,11 +58,11 @@ object OneCoreAppUpdater {
         }.getOrNull()
     }
 
-    suspend fun downloadAndInstall(
+    suspend fun downloadApk(
         context: Context,
         release: AppReleaseInfo,
         onProgress: (Int) -> Unit,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): File? = withContext(Dispatchers.IO) {
         runCatching {
             val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val outFile = File(outDir, "onecore-latest.apk")
@@ -74,7 +72,7 @@ object OneCoreAppUpdater {
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "OneCore-Android")
             }
-            if (conn.responseCode !in 200..299) return@runCatching false
+            if (conn.responseCode !in 200..299) return@runCatching null
             val total = conn.contentLengthLong.takeIf { it > 0L } ?: release.sizeBytes
             conn.inputStream.use { input ->
                 outFile.outputStream().use { output ->
@@ -91,13 +89,7 @@ object OneCoreAppUpdater {
                     }
                 }
             }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+            outFile
+        }.getOrNull()
     }
 }

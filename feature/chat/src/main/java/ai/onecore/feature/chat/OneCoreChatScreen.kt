@@ -260,8 +260,10 @@ fun OneCoreChatScreen(
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
+    var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "dark") ?: "dark") }
     var selectedVoiceName by remember { mutableStateOf(uiPrefs.getString("tts_voice_name", "") ?: "") }
     var speechRate by remember { mutableFloatStateOf(uiPrefs.getFloat("tts_speech_rate", 0.90f)) }
+    var voiceAutoSend by remember { mutableStateOf(uiPrefs.getBoolean("voice_auto_send", false)) }
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -413,6 +415,9 @@ fun OneCoreChatScreen(
                 if (!spoken.isNullOrBlank()) {
                     val merged = if (voiceBaseText.isBlank()) spoken else "${voiceBaseText.trimEnd()} $spoken"
                     input = TextFieldValue(text = merged, selection = TextRange(merged.length))
+                    if (voiceAutoSend) {
+                        sendCurrentMessage()
+                    }
                 }
                 isVoiceListening = false
                 voiceRms = 0f
@@ -712,7 +717,7 @@ fun OneCoreChatScreen(
                     }
                 }
             } finally {
-                OneCoreAgentService.stop(context)
+                OneCoreAgentService.start(context, "OpenCode Workspace active")
                 isRunning = false
                 imageGenProgress = null
                 activeRemoteSessionId = null
@@ -901,7 +906,27 @@ fun OneCoreChatScreen(
             bottomBar = {
                 OneCoreComposer(
                     value = input,
-                    onValueChange = { input = it },
+                    onValueChange = { newVal ->
+                        val deltaLen = newVal.text.length - input.text.length
+                        if (deltaLen > 500 || newVal.text.length > 2500) {
+                            val uploadsDir = File(bridge.homeDir, "workspace/uploads").apply { mkdirs() }
+                            val fname = "pasted_${System.currentTimeMillis()}.txt"
+                            val outFile = File(uploadsDir, fname)
+                            runCatching { outFile.writeText(newVal.text) }
+                            val kb = (newVal.text.length / 1024.0)
+                            val sizeLabel = if (kb >= 1.0) String.format("%.1f KB", kb) else "${newVal.text.length} B"
+                            attachedFiles.add(
+                                AttachedUpload(
+                                    name = "$fname ($sizeLabel)",
+                                    mimeType = "text/plain",
+                                    localPath = outFile.absolutePath,
+                                )
+                            )
+                            input = TextFieldValue("")
+                        } else {
+                            input = newVal
+                        }
+                    },
                     isRunning = isRunning,
                     isEditing = editingIndex != null,
                     isVoiceListening = isVoiceListening,
@@ -988,6 +1013,22 @@ fun OneCoreChatScreen(
                                             editingIndex = prevUserIdx
                                             dispatchPrompt(promptText)
                                         }
+                                    }
+                                } else {
+                                    null
+                                },
+                                onBreakChat = if (!msg.isUser && !isRunning) {
+                                    {
+                                        chatRemoteSessionId = null
+                                        messages.add(
+                                            ChatMessage(
+                                                isUser = false,
+                                                agent = activeAgent,
+                                                text = "---\n*New context started — previous session disconnected.*",
+                                            )
+                                        )
+                                        val sid = currentSessionId
+                                        scope.launch { resolvedHistoryRepo.saveSession(sid, activeAgent, messages.toList()) }
                                     }
                                 } else {
                                     null
@@ -1147,15 +1188,21 @@ fun OneCoreChatScreen(
             manifest = manifest,
             moduleInfos = moduleInfos,
             chatFontScale = chatFontScale,
+            themeMode = themeMode,
             enInVoices = enInVoices,
             hiInVoices = hiInVoices,
             selectedVoiceName = selectedVoiceName,
             speechRate = speechRate,
+            voiceAutoSend = voiceAutoSend,
             modelCount = availableModels.size,
             providerCount = availableIntegrations.size,
             onChangeFontScale = { scale ->
                 chatFontScale = scale
                 uiPrefs.edit().putFloat("font_scale", scale).apply()
+            },
+            onChangeThemeMode = { mode ->
+                themeMode = mode
+                uiPrefs.edit().putString("theme_mode", mode).apply()
             },
             onSelectVoiceName = { voiceName, sampleText ->
                 selectedVoiceName = voiceName
@@ -1165,6 +1212,19 @@ fun OneCoreChatScreen(
             onChangeSpeechRate = { rate ->
                 speechRate = rate
                 uiPrefs.edit().putFloat("tts_speech_rate", rate).apply()
+            },
+            onChangeVoiceAutoSend = { enabled ->
+                voiceAutoSend = enabled
+                uiPrefs.edit().putBoolean("voice_auto_send", enabled).apply()
+            },
+            onCheckAppUpdate = {
+                scope.launch {
+                    val rel = OneCoreAppUpdater.checkForUpdate(context)
+                    if (rel != null) {
+                        showSettingsSheet = false
+                        availableAppUpdate = rel
+                    }
+                }
             },
             onTestVoice = {
                 val sample = if (selectedVoiceName in hiInVoices) {
@@ -1390,8 +1450,22 @@ fun OneCoreChatScreen(
                     onClick = {
                         updateDownloadPct = 0
                         scope.launch {
-                            OneCoreAppUpdater.downloadAndInstall(context, release) { pct ->
+                            val apkFile = OneCoreAppUpdater.downloadApk(context, release) { pct ->
                                 updateDownloadPct = pct
+                            }
+                            if (apkFile != null && apkFile.exists()) {
+                                runCatching {
+                                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        apkFile,
+                                    )
+                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, "application/vnd.android.package-archive")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(installIntent)
+                                }
                             }
                             updateDownloadPct = null
                             availableAppUpdate = null
@@ -1773,6 +1847,7 @@ private fun MessageBubble(
     onCopy: () -> Unit = {},
     onEdit: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
+    onBreakChat: (() -> Unit)? = null,
 ) {
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -1938,6 +2013,16 @@ private fun MessageBubble(
                     ) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text("Retry", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                if (onBreakChat != null) {
+                    Row(
+                        modifier = Modifier.clickable { onBreakChat() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "New chat", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("New chat", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

@@ -158,6 +158,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
                     val resolvedImage = extractGeneratedImagePath(outcome.text, bridge)
                     val resolvedFiles = extractGeneratedFilePaths(outcome.text, bridge)
+                    val tokenReqMatch = Regex("""\[NEEDS_TOKEN:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(outcome.text)
+                    if (tokenReqMatch != null) {
+                        val prov = tokenReqMatch.groupValues[1].trim()
+                        val reason = tokenReqMatch.groupValues[2].trim()
+                        emit(OrchestratorEvent.NeedsToken(prov, reason))
+                    }
                     emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
                 },
                 onFailure = { err ->
@@ -356,6 +362,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 append("- Missing CLI tools (installable via `pkg install <name>`): ${missingTools.joinToString(", ")}\n")
             }
             append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
+            append("- Token Request Protocol: If you need any missing API key or hosting token (e.g. Render, Vercel, Cloudflare, Telegram, Railway, etc.), include `[NEEDS_TOKEN: <provider> | <reason>]` in your reply and the app will immediately open a secure in-chat Token Input Sheet for the user.\n")
             append("- Wireless ADB: $adbStatus\n")
             append("- MCP Servers: $mcpSummary\n")
             append("]")
@@ -545,7 +552,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 val modeHeader = if (agentMode == "plan") {
                     "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]"
                 } else {
-                    "[BUILD MODE: Full execution mode enabled. Read, edit, write files, and run commands directly to complete the task.]"
+                    "[BUILD MODE: Autonomous execution enabled. Read, edit, write files, run commands/tests, inspect any errors or logs, and auto-fix issues until verified complete.]"
                 }
                 val safePrompt = buildString {
                     append(modeHeader)

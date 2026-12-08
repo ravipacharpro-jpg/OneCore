@@ -83,18 +83,23 @@ fun SettingsSheet(
     manifest: CapabilityManifest,
     moduleInfos: List<ManagedModuleInfo>,
     chatFontScale: Float,
+    themeMode: String = "dark",
     enInVoices: List<String>,
     hiInVoices: List<String>,
     selectedVoiceName: String,
     speechRate: Float,
+    voiceAutoSend: Boolean = false,
     agentAccessMode: String,
     modelCount: Int,
     providerCount: Int,
     onChangeFontScale: (Float) -> Unit,
+    onChangeThemeMode: (String) -> Unit = {},
     onSelectVoiceName: (String, String) -> Unit,
     onChangeSpeechRate: (Float) -> Unit,
+    onChangeVoiceAutoSend: (Boolean) -> Unit = {},
     onChangeAgentAccessMode: (String) -> Unit,
     onTestVoice: () -> Unit,
+    onCheckAppUpdate: () -> Unit = {},
     onSelectAgent: (AgentKind) -> Unit,
     onInstallOrUpdateModule: (ManagedModuleId) -> Unit,
     onDeleteModule: (ManagedModuleId) -> Unit,
@@ -256,7 +261,15 @@ fun SettingsSheet(
                         )
                     }
 
-                    SettingsSectionGroup(title = "ABOUT") {
+                    SettingsSectionGroup(title = "ABOUT & UPDATES") {
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.CloudUpload,
+                            badgeColor = Color(0xFF30D158),
+                            title = "Check for App Update",
+                            subtitle = "Check latest release from main branch",
+                            onClick = onCheckAppUpdate,
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
                         SettingsGroupRow(
                             icon = Icons.Rounded.Info,
                             badgeColor = Color(0xFF8E8E93),
@@ -382,6 +395,28 @@ fun SettingsSheet(
                 }
 
                 "voice" -> {
+                    Text("Appearance Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("dark" to "Dark", "light" to "Light", "system" to "System").forEach { (mode, label) ->
+                            val active = themeMode == mode
+                            Surface(
+                                onClick = { onChangeThemeMode(mode) },
+                                shape = OneCoreTokens.Radii.Pill,
+                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
                     Text("Text Size", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("XS" to 0.8f, "Small" to 0.9f, "Medium" to 1.0f, "Large" to 1.15f).forEach { (label, scale) ->
@@ -501,6 +536,20 @@ fun SettingsSheet(
                                 )
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Voice Command Auto-Send", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Send spoken Hindi/English commands automatically", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = voiceAutoSend,
+                            onCheckedChange = onChangeVoiceAutoSend,
+                        )
                     }
                 }
 

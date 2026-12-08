@@ -4,14 +4,26 @@ import ai.onecore.core.design.OneCoreTheme
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ModuleManager
+import ai.onecore.core.orchestrator.OneCoreAgentService
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.chat.OneCoreChatScreen
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,8 +34,42 @@ class MainActivity : ComponentActivity() {
             val bridge = remember { BridgeProcessManager(applicationContext) }
             val moduleManager = remember { ModuleManager(applicationContext, bridge) }
             val historyRepo = remember { ChatHistoryRepository(applicationContext) }
-            LaunchedEffect(Unit) { bridge.ensureStarted() }
-            OneCoreTheme(darkTheme = true) {
+            val uiPrefs = remember { getSharedPreferences("onecore_ui", Context.MODE_PRIVATE) }
+            var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "dark") ?: "dark") }
+            DisposableEffect(uiPrefs) {
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+                    if (key == "theme_mode") {
+                        themeMode = sp.getString("theme_mode", "dark") ?: "dark"
+                    }
+                }
+                uiPrefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
+            val isDark = when (themeMode) {
+                "light" -> false
+                "system" -> isSystemInDarkTheme()
+                else -> true
+            }
+            LaunchedEffect(Unit) {
+                bridge.ensureStarted()
+                OneCoreAgentService.start(applicationContext, "OpenCode Workspace active")
+            }
+            DisposableEffect(Unit) {
+                val exitReceiver = object : BroadcastReceiver() {
+                    override fun onReceive(ctx: Context?, intent: Intent?) {
+                        finishAffinity()
+                    }
+                }
+                val filter = IntentFilter(OneCoreAgentService.ACTION_APP_EXIT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    registerReceiver(exitReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(exitReceiver, filter)
+                }
+                onDispose { runCatching { unregisterReceiver(exitReceiver) } }
+            }
+            OneCoreTheme(darkTheme = isDark) {
                 OneCoreChatScreen(
                     vault = vault,
                     bridge = bridge,
