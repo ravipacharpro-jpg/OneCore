@@ -104,14 +104,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Job
@@ -140,7 +144,8 @@ fun OneCoreChatScreen(
     var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var currentSessionId by remember { mutableStateOf(resolvedHistoryRepo.newSessionId()) }
-    var input by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf(TextFieldValue("")) }
+    val composerFocus = remember { FocusRequester() }
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
     var isRunning by remember { mutableStateOf(false) }
@@ -263,9 +268,9 @@ fun OneCoreChatScreen(
     }
 
     fun sendCurrentMessage() {
-        val text = input.trim()
+        val text = input.text.trim()
         if (text.isEmpty() || isRunning) return
-        input = ""
+        input = TextFieldValue("")
         dispatchPrompt(text)
     }
 
@@ -441,11 +446,12 @@ fun OneCoreChatScreen(
                     onValueChange = { input = it },
                     isRunning = isRunning,
                     isEditing = editingIndex != null,
-                    enabled = input.isNotBlank(),
+                    enabled = input.text.isNotBlank(),
                     activeAgent = activeAgent,
+                    focusRequester = composerFocus,
                     onCancelEdit = {
                         editingIndex = null
-                        input = ""
+                        input = TextFieldValue("")
                     },
                     onStop = ::stopCurrentGeneration,
                     onSend = ::sendCurrentMessage,
@@ -465,8 +471,8 @@ fun OneCoreChatScreen(
                         onSelectAgent = { activeAgent = it },
                         onOpenSetup = { showSetupSheet = true },
                         onQuickPrompt = { prompt ->
-                            input = prompt
-                            sendCurrentMessage()
+                            input = TextFieldValue("")
+                            dispatchPrompt(prompt)
                         },
                     )
                 } else {
@@ -487,7 +493,11 @@ fun OneCoreChatScreen(
                                 onEdit = if (msg.isUser && !isRunning) {
                                     {
                                         editingIndex = idx
-                                        input = msg.text
+                                        input = TextFieldValue(
+                                            text = msg.text,
+                                            selection = TextRange(msg.text.length),
+                                        )
+                                        runCatching { composerFocus.requestFocus() }
                                     }
                                 } else {
                                     null
@@ -730,12 +740,13 @@ private fun OneCoreTopBar(
 
 @Composable
 private fun OneCoreComposer(
-    value: String,
-    onValueChange: (String) -> Unit,
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
     isRunning: Boolean,
     isEditing: Boolean,
     enabled: Boolean,
     activeAgent: AgentKind,
+    focusRequester: FocusRequester,
     onCancelEdit: () -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
@@ -785,7 +796,9 @@ private fun OneCoreComposer(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
                         unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                     ),
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                 )
                 Surface(
                     onClick = if (isRunning) onStop else onSend,
@@ -923,7 +936,9 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
                     text = "${steps.size} execution steps",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                 )
                 Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
             }
@@ -1276,7 +1291,9 @@ private fun ModelPickerSheet(
                         shape = OneCoreTokens.Radii.Pill,
                         color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                     ) {
                         Text(
                             text = level,
@@ -1301,7 +1318,9 @@ private fun ModelPickerSheet(
                         onClick = { activeTab = idx },
                         shape = OneCoreTokens.Radii.Pill,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                        .weight(1f)
+                        .focusRequester(focusRequester),
                     ) {
                         Text(
                             text = label,
