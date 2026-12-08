@@ -6,6 +6,8 @@ import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -165,7 +167,22 @@ fun WorkspaceSetupSheet(
                     title = "Background Alerts",
                     subtitle = "Show progress while downloading Linux tools & models",
                     granted = hasNotifications,
-                    onClick = { permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
+                    onClick = {
+                        ensureNotificationChannel(context)
+                        if (context.applicationInfo.targetSdkVersion >= Build.VERSION_CODES.TIRAMISU) {
+                            permLauncher.launch(arrayOf(Manifest.permission.POST_NOTIFICATIONS))
+                        } else {
+                            val notifIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            val fallback = Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:${context.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(notifIntent) }
+                                .onFailure { runCatching { context.startActivity(fallback) } }
+                        }
+                    },
                 )
             }
 
@@ -298,12 +315,26 @@ private fun hasStorageAccess(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
-private fun hasNotificationAccess(context: Context): Boolean =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+private fun hasNotificationAccess(context: Context): Boolean {
+    val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+    val enabled = nm?.areNotificationsEnabled() ?: true
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        enabled || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     } else {
-        true
+        enabled
     }
+}
+
+private fun ensureNotificationChannel(context: Context) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        if (nm.getNotificationChannel("onecore_agent") == null) {
+            nm.createNotificationChannel(
+                NotificationChannel("onecore_agent", "OneCore Background Tasks", NotificationManager.IMPORTANCE_LOW)
+            )
+        }
+    }
+}
 
 private fun isIgnoringBattery(context: Context): Boolean {
     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true

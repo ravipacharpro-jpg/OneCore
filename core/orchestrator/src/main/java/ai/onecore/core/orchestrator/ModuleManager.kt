@@ -273,7 +273,8 @@ class ModuleManager(
                     }
                 }
             }
-            for ((target, linkRel) in symlinks) {
+            for ((rawTarget, linkRel) in symlinks) {
+                val target = rawTarget.replace("/data/data/com.termux/files/usr", bridge.prefixDir.absolutePath)
                 val rel = linkRel.removePrefix("./").removePrefix("/")
                 if (rel.isEmpty() || rel.contains("..")) continue
                 val linkFile = File(bridge.prefixDir, rel)

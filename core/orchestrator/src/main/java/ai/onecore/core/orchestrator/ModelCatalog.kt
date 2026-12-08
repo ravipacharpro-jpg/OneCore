@@ -1,6 +1,7 @@
 package ai.onecore.core.orchestrator
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -16,34 +17,39 @@ data class ModelOption(
 object BridgeCatalog {
     suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
         if (!bridge.awaitReady(8000L)) return@withContext emptyList()
-        runCatching {
-            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/model").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 35000
-                bridge.applyAuth(this)
-            }
-            if (conn.responseCode !in 200..299) return@runCatching emptyList()
-            val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val arr = root.optJSONArray("data") ?: return@runCatching emptyList()
-            val list = mutableListOf<ModelOption>()
-            for (i in 0 until arr.length()) {
-                val m = arr.optJSONObject(i) ?: continue
-                if (m.optString("type", "chat") != "chat") continue
-                if (!m.optBoolean("enabled", true)) continue
-                if (m.optString("status") == "deprecated") continue
-                val pid = m.optString("providerID")
-                val mid = m.optString("id")
-                val name = m.optString("name").ifBlank { mid }
-                val costArr = m.optJSONArray("cost")
-                val firstCost = costArr?.optJSONObject(0)
-                val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
-                    (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
-                list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
-            }
-            list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
-        }.getOrDefault(emptyList())
+        val first = queryOpenCodeModelsOnce(bridge)
+        if (first.isNotEmpty()) return@withContext first
+        delay(1500)
+        queryOpenCodeModelsOnce(bridge)
     }
+
+    private fun queryOpenCodeModelsOnce(bridge: BridgeProcessManager): List<ModelOption> = runCatching {
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/model").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 35000
+            bridge.applyAuth(this)
+        }
+        if (conn.responseCode !in 200..299) return@runCatching emptyList()
+        val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        val arr = root.optJSONArray("data") ?: return@runCatching emptyList()
+        val list = mutableListOf<ModelOption>()
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            if (m.optString("type", "chat") != "chat") continue
+            if (!m.optBoolean("enabled", true)) continue
+            if (m.optString("status") == "deprecated") continue
+            val pid = m.optString("providerID")
+            val mid = m.optString("id")
+            val name = m.optString("name").ifBlank { mid }
+            val costArr = m.optJSONArray("cost")
+            val firstCost = costArr?.optJSONObject(0)
+            val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
+                (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
+            list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
+        }
+        list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
+    }.getOrDefault(emptyList())
 
     suspend fun startAntigravityGoogleLogin(bridge: BridgeProcessManager): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
