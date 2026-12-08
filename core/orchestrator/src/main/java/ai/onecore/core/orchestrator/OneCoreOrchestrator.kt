@@ -32,6 +32,7 @@ data class ChatMessage(
     val agent: AgentKind,
     val text: String,
     val imagePath: String? = null,
+    val attachmentPaths: List<String> = emptyList(),
     val steps: List<AgentStep> = emptyList(),
     val timestampMs: Long = System.currentTimeMillis(),
 )
@@ -52,6 +53,7 @@ interface AgentAdapter {
         manifest: CapabilityManifest,
         selectedModel: ModelOption?,
         reasoningLevel: String = "Auto",
+        agentMode: String = "build",
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent>
 }
@@ -64,6 +66,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         manifest: CapabilityManifest,
         selectedModel: ModelOption?,
         reasoningLevel: String,
+        agentMode: String,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
         if (bridge != null && isImageGenerationPrompt(prompt)) {
@@ -129,14 +132,17 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 bridge = bridge,
                 selectedModel = selectedModel,
                 reasoningLevel = reasoningLevel,
+                agentMode = agentMode,
                 onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
+                onStep = { emit(OrchestratorEvent.StepUpdate(it)) },
                 onDelta = { emit(OrchestratorEvent.ContentDelta(it)) },
             )
             localRes.fold(
                 onSuccess = { outcome ->
                     // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
                     val resolvedImage = extractGeneratedImagePath(outcome.text, bridge)
-                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, imagePath = resolvedImage, steps = outcome.toolSteps)))
+                    val resolvedFiles = extractGeneratedFilePaths(outcome.text, bridge)
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
                 },
                 onFailure = { err ->
                     val failStep = AgentStep(title = "OpenCode Error", detail = err.message ?: "OpenCode error", state = TaskStepState.FAILED)
@@ -239,6 +245,20 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         return null
     }
 
+    private fun extractGeneratedFilePaths(replyText: String, bridge: BridgeProcessManager): List<String> {
+        val regex = Regex("""([A-Za-z0-9_./-]+\.(?:apk|pdf|zip|html|py|js|ts|kt|json|csv|txt|md))""", RegexOption.IGNORE_CASE)
+        val workspaceDir = File(bridge.homeDir, "workspace")
+        val found = linkedSetOf<String>()
+        for (m in regex.findAll(replyText)) {
+            val raw = m.groupValues[1].trim('`', '"', '\'', '(', ')')
+            val candidates = listOf(File(raw), File(workspaceDir, raw), File(bridge.homeDir, raw))
+            val hit = candidates.firstOrNull { it.isAbsolute && it.exists() && it.isFile && it.length() > 0L }
+                ?: candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0L }
+            if (hit != null) found.add(hit.absolutePath)
+        }
+        return found.toList()
+    }
+
     private data class LocalOpenCodeOutcome(val text: String, val toolSteps: List<AgentStep>)
 
     private fun isOpenCodeInstalled(bridge: BridgeProcessManager): Boolean {
@@ -259,7 +279,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         bridge: BridgeProcessManager,
         selectedModel: ModelOption?,
         reasoningLevel: String,
+        agentMode: String,
         onSession: suspend (String) -> Unit,
+        onStep: suspend (AgentStep) -> Unit,
         onDelta: suspend (String) -> Unit,
     ): Result<LocalOpenCodeOutcome> = runCatching {
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
@@ -308,6 +330,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             bridge.applyAuth(this)
         }
         val body = JSONObject().put("text", prompt).apply {
+            put("agent", agentMode)
             if (reasoningLevel != "Auto") {
                 put("variant", reasoningLevel.lowercase())
                 put("reasoningEffort", reasoningLevel.lowercase())
@@ -377,6 +400,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     if (t.isNotBlank()) textBuf.append(t)
                 }
                 if (toolSteps.size != lastToolCount) {
+                    for (k in lastToolCount until toolSteps.size) {
+                        onStep(toolSteps[k])
+                    }
                     lastToolCount = toolSteps.size
                     silentPolls = 0
                 }
@@ -438,9 +464,10 @@ class OneCoreOrchestrator(
         manifest: CapabilityManifest,
         selectedModel: ModelOption? = null,
         reasoningLevel: String = "Auto",
+        agentMode: String = "build",
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
-        return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, tokenProvider)
+        return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, agentMode, tokenProvider)
     }
 }

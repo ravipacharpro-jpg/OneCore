@@ -14,6 +14,7 @@ import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModelOption
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.ModuleManager
+import ai.onecore.core.orchestrator.OneCoreAgentService
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
 import ai.onecore.core.orchestrator.OpenCodeIntegration
 import ai.onecore.core.orchestrator.OrchestratorEvent
@@ -31,6 +32,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -96,11 +98,14 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
@@ -166,6 +171,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -216,6 +222,7 @@ fun OneCoreChatScreen(
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
     var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
     var reasoningLevel by remember { mutableStateOf("Auto") }
+    var agentMode by remember { mutableStateOf("build") }
     var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
     var availableIntegrations by remember { mutableStateOf<List<OpenCodeIntegration>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
@@ -259,6 +266,7 @@ fun OneCoreChatScreen(
             )
         }
         reasoningLevel = uiPrefs.getString("reasoning_level", "Auto") ?: "Auto"
+        agentMode = uiPrefs.getString("agent_mode", "build") ?: "build"
 
         val dismissed = uiPrefs.getBoolean("setup_dismissed", false)
         val hasCore = moduleManager.isInstalled(ManagedModuleId.LINUX_ENV) && moduleManager.isInstalled(ManagedModuleId.OPENCODE)
@@ -582,9 +590,10 @@ fun OneCoreChatScreen(
         isRunning = true
         val sessionIdForRun = currentSessionId
         activeRunJob = scope.launch {
+            OneCoreAgentService.start(context, "${selectedModel?.displayName ?: "OpenCode"} · ${agentMode.replaceFirstChar { it.uppercase() }}")
             try {
                 resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-                orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
+                orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel, agentMode) { vault.getToken(it) }.collect { event ->
                     when (event) {
                         is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
                         is OrchestratorEvent.StepUpdate -> {
@@ -618,6 +627,7 @@ fun OneCoreChatScreen(
                     }
                 }
             } finally {
+                OneCoreAgentService.stop(context)
                 isRunning = false
                 imageGenProgress = null
                 activeRemoteSessionId = null
@@ -806,6 +816,11 @@ fun OneCoreChatScreen(
                     activeAgent = activeAgent,
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
+                    agentMode = agentMode,
+                    onToggleAgentMode = {
+                        agentMode = if (agentMode == "build") "plan" else "build"
+                        uiPrefs.edit().putString("agent_mode", agentMode).apply()
+                    },
                     onOpenMenu = {
                         focusManager.clearFocus()
                         keyboardController?.hide()
@@ -948,7 +963,7 @@ fun OneCoreChatScreen(
                                     else ->
                                         "On it — working on your request now, just a moment..."
                                 }
-                                var elapsedSec by remember { mutableIntStateOf(0) }
+                                var elapsedSec by remember { mutableStateOf(0) }
                                 LaunchedEffect(Unit) {
                                     while (true) {
                                         delay(1000L)
@@ -1161,6 +1176,8 @@ private fun OneCoreTopBar(
     activeAgent: AgentKind,
     selectedModel: ModelOption?,
     reasoningLevel: String,
+    agentMode: String,
+    onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
     onNewChat: () -> Unit,
@@ -1209,6 +1226,20 @@ private fun OneCoreTopBar(
                             modifier = Modifier.size(20.dp),
                         )
                     }
+                }
+                Surface(
+                    onClick = onToggleAgentMode,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = if (agentMode == "plan") MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        text = if (agentMode == "plan") "Plan" else "Build",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                    )
                 }
                 IconButton(onClick = onNewChat) {
                     Icon(Icons.Rounded.Add, contentDescription = "New Chat")
@@ -1571,6 +1602,17 @@ private fun MessageBubble(
                     textColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            }
+        }
+        if (!msg.isUser && msg.attachmentPaths.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.widthIn(max = 320.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                msg.attachmentPaths.forEach { filePath ->
+                    GeneratedFileActionCard(filePath = filePath)
+                }
             }
         }
         Row(
@@ -2346,6 +2388,117 @@ private fun ModelPickerSheet(
             }
             }
             Spacer(modifier = Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun GeneratedFileActionCard(filePath: String) {
+    val context = LocalContext.current
+    val file = remember(filePath) { java.io.File(filePath) }
+    val isApk = remember(filePath) { file.name.endsWith(".apk", ignoreCase = true) }
+    val sizeLabel = remember(filePath) {
+        val bytes = file.length()
+        when {
+            bytes >= 1024L * 1024L -> String.format("%.1f MB", bytes / (1024.0 * 1024.0))
+            bytes >= 1024L -> "${bytes / 1024L} KB"
+            else -> "$bytes B"
+        }
+    }
+
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, if (isApk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(
+                shape = OneCoreTokens.Radii.Card,
+                color = if (isApk) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isApk) Icons.Rounded.InstallMobile else Icons.Rounded.InsertDriveFile,
+                        contentDescription = null,
+                        tint = if (isApk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (isApk) "Android Package · $sizeLabel" else "Generated File · $sizeLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Surface(
+                onClick = {
+                    runCatching {
+                        if (isApk && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+                            !context.packageManager.canRequestPackageInstalls()
+                        ) {
+                            context.startActivity(
+                                Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            return@runCatching
+                        }
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val mime = if (isApk) {
+                            "application/vnd.android.package-archive"
+                        } else {
+                            android.webkit.MimeTypeMap.getSingleton()
+                                .getMimeTypeFromExtension(file.extension.lowercase())
+                                ?: "application/octet-stream"
+                        }
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(Intent.createChooser(intent, if (isApk) "Install APK" else "Open File").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }.onFailure { err ->
+                        android.widget.Toast.makeText(context, "Unable to open file: ${err.message}", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
+                shape = OneCoreTokens.Radii.Pill,
+                color = MaterialTheme.colorScheme.primary,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = if (isApk) "Install" else "Open",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
         }
     }
 }

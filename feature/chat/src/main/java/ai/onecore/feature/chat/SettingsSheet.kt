@@ -6,6 +6,10 @@ import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.vault.CapabilityManifest
+import android.content.Intent
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +28,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeveloperMode
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
@@ -37,21 +43,30 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,6 +122,8 @@ fun SettingsSheet(
                         text = when (category) {
                             "modules" -> "Modules & Runtimes"
                             "permissions" -> "Permissions"
+                            "adb" -> "Wireless Debugging (ADB)"
+                            "sync" -> "Cloud Backup & Sync"
                             "accounts" -> "Token Vault"
                             "voice" -> "Voice & Appearance"
                             else -> "Settings"
@@ -152,6 +169,14 @@ fun SettingsSheet(
                             subtitle = "Storage, Alerts, Mic & Battery",
                             onClick = { category = "permissions" },
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.DeveloperMode,
+                            badgeColor = Color(0xFFBF5AF2),
+                            title = "Wireless Debugging (ADB)",
+                            subtitle = "Pair & connect device over Wi-Fi",
+                            onClick = { category = "adb" },
+                        )
                     }
 
                     SettingsSectionGroup(title = "INTELLIGENCE & PERSONALIZATION") {
@@ -188,6 +213,14 @@ fun SettingsSheet(
                             subtitle = "$connectedCount connected accounts",
                             onClick = { category = "accounts" },
                         )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.CloudUpload,
+                            badgeColor = Color(0xFF32ADE6),
+                            title = "Cloud Backup & Sync",
+                            subtitle = "Save or restore chats to Google Drive",
+                            onClick = { category = "sync" },
+                        )
                     }
 
                     SettingsSectionGroup(title = "ABOUT") {
@@ -204,6 +237,14 @@ fun SettingsSheet(
 
                 "permissions" -> {
                     PermissionsListSection()
+                }
+
+                "adb" -> {
+                    WirelessAdbSection()
+                }
+
+                "sync" -> {
+                    CloudSyncSection()
                 }
 
                 "modules" -> {
@@ -410,6 +451,210 @@ private fun SettingsGroupRow(
         }
         if (showChevron) {
             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        }
+    }
+}
+
+@Composable
+private fun WirelessAdbSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var ipPort by remember { mutableStateOf("") }
+    var pairCode by remember { mutableStateOf("") }
+    var adbStatus by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val adbBin = remember { File(context.filesDir, "onecore-usr/bin/adb") }
+
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Pair or Connect Wireless ADB", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = if (adbBin.exists()) {
+                    "Open Android Developer Options -> Wireless debugging, then enter IP:Port (and Pairing Code for first-time pair)."
+                } else {
+                    "adb binary not installed in LINUX_ENV yet. Ask OpenCode to run: apt update && apt install -y android-tools"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                },
+                shape = OneCoreTokens.Radii.Pill,
+            ) {
+                Text("Open Developer Options")
+            }
+            OutlinedTextField(
+                value = ipPort,
+                onValueChange = { ipPort = it },
+                label = { Text("IP:Port (e.g. 127.0.0.1:41235)") },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Input,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = pairCode,
+                onValueChange = { pairCode = it },
+                label = { Text("Pairing Code (optional, for Pair only)") },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Input,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (adbStatus != null) {
+                Text(adbStatus.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    enabled = !busy && adbBin.exists() && ipPort.isNotBlank() && pairCode.isNotBlank(),
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            adbStatus = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val pb = ProcessBuilder(adbBin.absolutePath, "pair", ipPort.trim(), pairCode.trim())
+                                    pb.environment()["HOME"] = File(context.filesDir, "onecore-home").absolutePath
+                                    pb.redirectErrorStream(true)
+                                    val p = pb.start()
+                                    p.inputStream.bufferedReader().readText().trim().ifBlank { "Paired (exit ${p.waitFor()})" }
+                                }.getOrElse { it.message ?: "Pair failed" }
+                            }
+                            busy = false
+                        }
+                    },
+                    shape = OneCoreTokens.Radii.Pill,
+                ) { Text("Pair") }
+                Surface(
+                    onClick = {
+                        if (!busy && adbBin.exists() && ipPort.isNotBlank()) {
+                            busy = true
+                            scope.launch {
+                                adbStatus = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val pb = ProcessBuilder(adbBin.absolutePath, "connect", ipPort.trim())
+                                        pb.environment()["HOME"] = File(context.filesDir, "onecore-home").absolutePath
+                                        pb.redirectErrorStream(true)
+                                        val p = pb.start()
+                                        p.inputStream.bufferedReader().readText().trim().ifBlank { "Connected (exit ${p.waitFor()})" }
+                                    }.getOrElse { it.message ?: "Connect failed" }
+                                }
+                                busy = false
+                            }
+                        }
+                    },
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = if (adbBin.exists() && ipPort.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                ) {
+                    Text(
+                        text = if (busy) "Running..." else "Connect",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (adbBin.exists() && ipPort.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSyncSection() {
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
+    var syncLive by remember { mutableStateOf(prefs.getBoolean("sync_live", false)) }
+    var mirrorDelete by remember { mutableStateOf(prefs.getBoolean("sync_mirror_delete", true)) }
+    var syncMsg by remember { mutableStateOf<String?>(null) }
+
+    val historyFile = remember { File(context.filesDir, "onecore_chats.json") }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            runCatching {
+                val data = if (historyFile.exists()) historyFile.readBytes() else "[]".toByteArray()
+                context.contentResolver.openOutputStream(uri)?.use { it.write(data) }
+                syncMsg = "Synced backup (${data.size} bytes) to selected storage / Drive."
+            }.onFailure { syncMsg = "Sync failed: ${it.message}" }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching {
+                val data = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: byteArrayOf()
+                if (data.isNotEmpty()) {
+                    historyFile.writeBytes(data)
+                    syncMsg = "Restored backup (${data.size} bytes). Reopen chat history to view."
+                }
+            }.onFailure { syncMsg = "Restore failed: ${it.message}" }
+        }
+    }
+
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Local-First & Google Drive Backup", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = "Your chats stay private on-device by default. Tap Sync to Cloud to save or restore your OpenCode chat backup directly via Google Drive or storage.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Live Sync", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("Keep backup preference active for cloud sync", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = syncLive,
+                    onCheckedChange = {
+                        syncLive = it
+                        prefs.edit().putBoolean("sync_live", it).apply()
+                    },
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Mirror Deletions", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Text("Remove deleted chats from cloud backup on next sync", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = mirrorDelete,
+                    onCheckedChange = {
+                        mirrorDelete = it
+                        prefs.edit().putBoolean("sync_mirror_delete", it).apply()
+                    },
+                )
+            }
+            if (syncMsg != null) {
+                Text(syncMsg.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    onClick = { exportLauncher.launch("onecore-chat-backup.json") },
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = "Sync to Cloud",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    )
+                }
+                OutlinedButton(
+                    onClick = { importLauncher.launch(arrayOf("application/json")) },
+                    shape = OneCoreTokens.Radii.Pill,
+                ) {
+                    Text("Restore Backup")
+                }
+            }
         }
     }
 }
