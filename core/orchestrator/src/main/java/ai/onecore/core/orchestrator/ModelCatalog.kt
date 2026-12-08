@@ -75,14 +75,24 @@ object BridgeCatalog {
                 (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
             val supportsReasoning = m.optJSONObject("compatibility")?.has("reasoningField") == true ||
                 m.optJSONObject("capabilities")?.optBoolean("reasoning", false) == true
-            val variantsObj = m.optJSONObject("variants")
             val variantsList = mutableListOf<String>()
+            val variantsObj = m.optJSONObject("variants")
             if (variantsObj != null) {
                 val keys = variantsObj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next().trim()
                     if (k.isNotEmpty()) {
                         variantsList.add(k.replaceFirstChar { it.uppercase() })
+                    }
+                }
+            } else {
+                val variantsArr = m.optJSONArray("variants")
+                if (variantsArr != null) {
+                    for (j in 0 until variantsArr.length()) {
+                        val k = variantsArr.optString(j).trim()
+                        if (k.isNotEmpty()) {
+                            variantsList.add(k.replaceFirstChar { it.uppercase() })
+                        }
                     }
                 }
             }

@@ -248,7 +248,15 @@ fun OneCoreChatScreen(
         if (moduleManager.isInstalled(ManagedModuleId.OPENCODE)) {
             BridgeCatalog.warmUpOpenCode(bridge)
             val m = BridgeCatalog.fetchOpenCodeModels(bridge)
-            if (m.isNotEmpty()) availableModels = m
+            if (m.isNotEmpty()) {
+                availableModels = m
+                selectedModel?.let { current ->
+                    val fresh = m.firstOrNull { it.providerId == current.providerId && it.modelId == current.modelId }
+                    if (fresh != null) {
+                        selectedModel = fresh
+                    }
+                }
+            }
             val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
             if (integ.isNotEmpty()) availableIntegrations = integ
         }
@@ -469,7 +477,15 @@ fun OneCoreChatScreen(
         if (availableModels.isEmpty()) modelsLoading = true
         scope.launch {
             val m = BridgeCatalog.fetchOpenCodeModels(bridge)
-            if (m.isNotEmpty()) availableModels = m
+            if (m.isNotEmpty()) {
+                availableModels = m
+                selectedModel?.let { current ->
+                    val fresh = m.firstOrNull { it.providerId == current.providerId && it.modelId == current.modelId }
+                    if (fresh != null) {
+                        selectedModel = fresh
+                    }
+                }
+            }
             val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
             if (integ.isNotEmpty()) availableIntegrations = integ
             modelsLoading = false
@@ -1008,23 +1024,29 @@ fun OneCoreChatScreen(
                 reasoningLevel = it
                 uiPrefs.edit().putString("reasoning_level", it).apply()
             },
-            onSelect = {
-                selectedModel = it
-                if (it != null) {
-                    val allowed = listOf("Auto") + it.variants
+            onSelect = { model, shouldClose ->
+                selectedModel = model
+                if (model != null) {
+                    val allowed = when {
+                        model.variants.isNotEmpty() -> listOf("Auto") + model.variants
+                        model.supportsReasoning -> listOf("Auto", "Low", "Medium", "High")
+                        else -> listOf("Auto")
+                    }
                     if (reasoningLevel !in allowed) {
                         reasoningLevel = "Auto"
                         uiPrefs.edit().putString("reasoning_level", "Auto").apply()
                     }
                     uiPrefs.edit()
-                        .putString("sel_model_provider", it.providerId)
-                        .putString("sel_model_id", it.modelId)
-                        .putString("sel_model_name", it.displayName)
-                        .putBoolean("sel_model_free", it.isFree)
-                        .putBoolean("sel_model_reason", it.supportsReasoning)
+                        .putString("sel_model_provider", model.providerId)
+                        .putString("sel_model_id", model.modelId)
+                        .putString("sel_model_name", model.displayName)
+                        .putBoolean("sel_model_free", model.isFree)
+                        .putBoolean("sel_model_reason", model.supportsReasoning)
                         .apply()
                 }
-                showModelSheet = false
+                if (shouldClose) {
+                    showModelSheet = false
+                }
             },
             onConnectProviderKey = { integrationId, key ->
                 val res = BridgeCatalog.connectOpenCodeKey(bridge, integrationId, key)
@@ -1754,7 +1776,7 @@ private fun ModelPickerSheet(
     selected: ModelOption?,
     reasoningLevel: String,
     onSelectReasoning: (String) -> Unit,
-    onSelect: (ModelOption?) -> Unit,
+    onSelect: (ModelOption?, Boolean) -> Unit,
     onConnectProviderKey: suspend (String, String) -> Result<Unit>,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
@@ -1762,6 +1784,7 @@ private fun ModelPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var activeTab by remember { mutableStateOf(0) } // 0 = Models, 1 = Providers (300+)
     var searchQuery by remember { mutableStateOf("") }
+    var inspectingModel by remember { mutableStateOf<ModelOption?>(null) }
     var connectingProvider by remember { mutableStateOf<OpenCodeIntegration?>(null) }
     var apiKeyInput by remember { mutableStateOf("") }
     var connectError by remember { mutableStateOf<String?>(null) }
@@ -1794,69 +1817,184 @@ private fun ModelPickerSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Models & Thinking Level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            val modelVariants = selected?.variants.orEmpty()
-            if (modelVariants.isNotEmpty()) {
-                val levels = listOf("Auto") + modelVariants
+            val subModel = inspectingModel
+            if (subModel != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    levels.forEach { level ->
-                        val active = level == reasoningLevel
+                    Surface(
+                        onClick = { inspectingModel = null },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowBackIosNew,
+                                contentDescription = "Back",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Models",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                    Text(
+                        text = subModel.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                    Surface(
+                        onClick = onDismiss,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.primary,
+                    ) {
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                Text(
+                    text = "THINKING LEVEL",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                )
+
+                val subLevels = if (subModel.variants.isNotEmpty()) {
+                    listOf("Auto") + subModel.variants
+                } else {
+                    listOf("Auto", "Low", "Medium", "High")
+                }
+                val isCurrentModel = selected?.modelId == subModel.modelId && selected.providerId == subModel.providerId
+                val activeLevel = if (isCurrentModel && reasoningLevel in subLevels) reasoningLevel else "Auto"
+
+                Surface(
+                    shape = OneCoreTokens.Radii.Card,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        subLevels.forEachIndexed { idx, level ->
+                            val isLevelActive = level == activeLevel
+                            val subtitle = when (level.lowercase()) {
+                                "auto" -> "Recommended default for ${subModel.displayName}"
+                                "low" -> "Fastest response with light reasoning"
+                                "medium" -> "Balanced speed and reasoning depth"
+                                "high" -> "Maximum reasoning depth"
+                                else -> "${subModel.displayName} $level mode"
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onSelectReasoning(level)
+                                        onSelect(subModel, true)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = level,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isLevelActive) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isLevelActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (isLevelActive) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            if (idx < subLevels.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Models & Thinking Level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Surface(
+                        onClick = onDismiss,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.primary,
+                    ) {
+                        Text(
+                            text = "Done",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("Models (${models.size})", "Providers (${integrations.size})").forEachIndexed { idx, label ->
+                        val active = activeTab == idx
                         Surface(
-                            onClick = { onSelectReasoning(level) },
+                            onClick = { activeTab = idx },
                             shape = OneCoreTokens.Radii.Pill,
-                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text(
-                                text = level,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 9.dp),
                             )
                         }
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                listOf("Models (${models.size})", "Providers (${integrations.size})").forEachIndexed { idx, label ->
-                    val active = activeTab == idx
-                    Surface(
-                        onClick = { activeTab = idx },
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 9.dp),
-                        )
-                    }
-                }
-            }
-
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(if (activeTab == 0) "Search models..." else "Search 300+ providers (OpenAI, Groq, OpenRouter...)") },
-                singleLine = true,
-                shape = OneCoreTokens.Radii.Input,
-                modifier = Modifier.fillMaxWidth(),
-            )
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(if (activeTab == 0) "Search models..." else "Search 300+ providers (OpenAI, Groq, OpenRouter...)") },
+                    singleLine = true,
+                    shape = OneCoreTokens.Radii.Input,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
             connectingProvider?.let { target ->
                 Surface(
@@ -1950,8 +2088,15 @@ private fun ModelPickerSheet(
                     ) {
                         items(filteredModels, key = { "${it.providerId}/${it.modelId}" }) { m ->
                             val isSel = selected?.modelId == m.modelId && selected.providerId == m.providerId
+                            val hasLevels = m.variants.isNotEmpty() || m.supportsReasoning
                             Surface(
-                                onClick = { onSelect(m) },
+                                onClick = {
+                                    if (hasLevels) {
+                                        inspectingModel = m
+                                    } else {
+                                        onSelect(m, true)
+                                    }
+                                },
                                 shape = OneCoreTokens.Radii.Card,
                                 color = if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
@@ -1965,8 +2110,21 @@ private fun ModelPickerSheet(
                                         Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                         Text(m.providerId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (m.supportsReasoning) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        if (isSel) {
+                                            Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary) {
+                                                Text(
+                                                    text = reasoningLevel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        if (m.supportsReasoning && !isSel) {
                                             Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
                                                 Text(
                                                     text = "Thinking",
@@ -1985,6 +2143,14 @@ private fun ModelPickerSheet(
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                 )
                                             }
+                                        }
+                                        if (hasLevels) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ChevronRight,
+                                                contentDescription = "Choose thinking level",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -2038,6 +2204,7 @@ private fun ModelPickerSheet(
                         }
                     }
                 }
+            }
             }
             Spacer(modifier = Modifier.height(6.dp))
         }
