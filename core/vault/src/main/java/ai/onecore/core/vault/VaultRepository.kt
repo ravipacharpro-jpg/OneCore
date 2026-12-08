@@ -86,7 +86,7 @@ class VaultRepository(private val context: Context) {
     fun getToken(provider: String): String? = prefs?.getString("tok_$provider", null)?.takeIf { it.isNotBlank() }
 
     private fun emptyManifest(): CapabilityManifest = CapabilityManifest(
-        providers = listOf("github", "antigravity", "opencode").map {
+        providers = listOf("github", "opencode").map {
             ProviderCredential(it, "Not connected", emptyList(), false)
         },
         tools = listOf("obscura-browser", "github-connect", "orchestrator-bus"),
@@ -94,7 +94,7 @@ class VaultRepository(private val context: Context) {
 
     private fun buildManifest(): CapabilityManifest {
         val pStore = prefs ?: return emptyManifest()
-        val known = listOf("github", "antigravity", "opencode")
+        val known = listOf("github", "opencode")
         val list = known.map { p ->
             val tok = pStore.getString("tok_$p", null)
             val lbl = pStore.getString("lbl_$p", null) ?: "Not connected"

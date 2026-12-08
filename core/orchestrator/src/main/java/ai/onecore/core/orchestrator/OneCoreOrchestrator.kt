@@ -13,7 +13,6 @@ import java.util.UUID
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
-    ANTIGRAVITY("antigravity", "Antigravity", "Gemini & cloud reasoning"),
 }
 
 enum class TaskStepState { RUNNING, COMPLETED, FAILED }
@@ -254,78 +253,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     }
 }
 
-class AntigravityAdapter : AgentAdapter {
-    override val kind = AgentKind.ANTIGRAVITY
-
-    override fun runPrompt(
-        prompt: String,
-        manifest: CapabilityManifest,
-        selectedModel: ModelOption?,
-        tokenProvider: (String) -> String?,
-    ): Flow<OrchestratorEvent> = flow {
-        val step1 = AgentStep(title = "Syncing Environment Context", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
-        emit(OrchestratorEvent.StepUpdate(step1))
-
-        val apiKey = tokenProvider("antigravity")
-        if (apiKey.isNullOrBlank()) {
-            emit(OrchestratorEvent.NeedsToken("antigravity", "Paste your Gemini API key to activate Antigravity"))
-            val failStep = AgentStep(title = "Antigravity Key Missing", detail = "Connect Antigravity in Vault to send live prompts", state = TaskStepState.FAILED)
-            emit(
-                OrchestratorEvent.Completed(
-                    ChatMessage(
-                        isUser = false,
-                        agent = kind,
-                        text = "Antigravity API key is not connected yet. Tap Connect to add your Gemini API key.",
-                        steps = listOf(step1, failStep),
-                    )
-                )
-            )
-            return@flow
-        }
-
-        val step2 = AgentStep(title = "Calling Antigravity (Gemini 2.5 Flash)", detail = "generativelanguage.googleapis.com", state = TaskStepState.RUNNING)
-        emit(OrchestratorEvent.StepUpdate(step2))
-
-        val result = runCatching {
-            val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
-            val sysText = "You are Antigravity inside OneCore Android app. ${manifest.summaryLine()}. Available tools: ${manifest.tools.joinToString(", ")}."
-            val payload = JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysText))))
-                put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            }
-            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15000
-                readTimeout = 45000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-            }
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${body.take(300)}")
-            val json = JSONObject(body)
-            json.getJSONArray("candidates").getJSONObject(0)
-                .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
-        }
-
-        result.fold(
-            onSuccess = { reply ->
-                val doneStep = step2.copy(state = TaskStepState.COMPLETED, detail = "Response received")
-                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = reply, steps = listOf(step1, doneStep))))
-            },
-            onFailure = { err ->
-                val failStep = step2.copy(state = TaskStepState.FAILED, detail = err.message ?: "Request failed")
-                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Antigravity error: ${err.message}", steps = listOf(step1, failStep))))
-            },
-        )
-    }.flowOn(Dispatchers.IO)
-}
-
 class OneCoreOrchestrator(
     bridge: BridgeProcessManager? = null,
-    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge), AntigravityAdapter()),
+    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge)),
 ) {
     private val registry: Map<AgentKind, AgentAdapter> = adapters.associateBy { it.kind }
 

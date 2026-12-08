@@ -94,8 +94,7 @@ fun WorkspaceSetupSheet(
     val coreModules = remember(moduleInfos) {
         moduleInfos.filter {
             it.module == ManagedModuleId.LINUX_ENV ||
-                it.module == ManagedModuleId.OPENCODE ||
-                it.module == ManagedModuleId.ANTIGRAVITY
+                it.module == ManagedModuleId.OPENCODE
         }
     }
     val allInstalled = coreModules.all { it.state is ModuleInstallState.Installed }

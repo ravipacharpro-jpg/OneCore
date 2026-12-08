@@ -25,7 +25,6 @@ enum class ManagedModuleId(
 ) {
     LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", null),
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent", "anomalyco/opencode"),
-    ANTIGRAVITY("antigravity", "Antigravity", "Gemini & cloud reasoning", null),
     OBSCURA("obscura", "Obscura Browser", "Headless Rust agent browser", "h4ckf0r0day/obscura"),
 }
 
@@ -59,9 +58,6 @@ class ModuleManager(
         val binaryPresent = when (mod) {
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
-            ManagedModuleId.ANTIGRAVITY ->
-                File(bridge.homeDir, ".local/bin/agy").exists() ||
-                    File(bridge.homeDir, ".antigravity/bin/agy").exists()
             ManagedModuleId.OBSCURA -> true
         }
         val state = if (!installedVer.isNullOrBlank() && binaryPresent) {
@@ -108,30 +104,6 @@ class ModuleManager(
                     setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
                 } else {
                     setState(mod, ModuleInstallState.Failed("OpenCode install failed. Tap to retry."))
-                }
-                return@launch
-            }
-
-            if (mod == ManagedModuleId.ANTIGRAVITY) {
-                val hasEnv = File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
-                if (!hasEnv) {
-                    setState(mod, ModuleInstallState.Downloading(0.08f))
-                    if (!installLinuxEnv()) {
-                        setState(mod, ModuleInstallState.Failed("Linux environment required. Tap to retry."))
-                        return@launch
-                    }
-                }
-                if (!bridge.awaitReady()) {
-                    setState(mod, ModuleInstallState.Failed("Bridge not ready. Tap to retry."))
-                    return@launch
-                }
-                if (tryBridgeInstall(mod, "/api/agy/cli/install", "/api/agy/cli")) {
-                    setState(mod, ModuleInstallState.Installing)
-                    delay(500)
-                    prefs.edit().putString("ver_${mod.id}", "agy-cli").remove("upd_${mod.id}").apply()
-                    setState(mod, ModuleInstallState.Installed(version = "agy-cli", updateVersion = null))
-                } else {
-                    setState(mod, ModuleInstallState.Failed("Antigravity CLI install failed. Tap to retry."))
                 }
                 return@launch
             }

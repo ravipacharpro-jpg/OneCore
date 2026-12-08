@@ -444,23 +444,6 @@ fun OneCoreChatScreen(
                 showSettingsSheet = false
                 if (provider == "github") {
                     showGitHubSignIn = true
-                } else if (provider == "antigravity") {
-                    scope.launch {
-                        val oauth = BridgeCatalog.startAntigravityGoogleLogin(bridge)
-                        oauth.onSuccess { url ->
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            }
-                        }.onFailure {
-                            pendingTokenRequest = TokenRequestPayload(
-                                requestId = "antigravity-${System.currentTimeMillis()}",
-                                provider = "antigravity",
-                                accountLabel = "google",
-                                reason = "Google OAuth Hub unavailable; paste Gemini API key",
-                                scopes = listOf("api"),
-                            )
-                        }
-                    }
                 } else {
                     pendingTokenRequest = TokenRequestPayload(
                         requestId = "$provider-${System.currentTimeMillis()}",
@@ -482,7 +465,6 @@ fun OneCoreChatScreen(
             onInstallAll = {
                 moduleManager.installOrUpdate(ManagedModuleId.LINUX_ENV)
                 moduleManager.installOrUpdate(ManagedModuleId.OPENCODE)
-                moduleManager.installOrUpdate(ManagedModuleId.ANTIGRAVITY)
             },
             onDismiss = {
                 uiPrefs.edit().putBoolean("setup_dismissed", true).apply()
@@ -940,8 +922,6 @@ private fun SettingsSheet(
                             onOpenObscura()
                         } else if (info.module == ManagedModuleId.OPENCODE) {
                             onSelectAgent(AgentKind.OPENCODE)
-                        } else if (info.module == ManagedModuleId.ANTIGRAVITY) {
-                            onSelectAgent(AgentKind.ANTIGRAVITY)
                         }
                     },
                     shape = OneCoreTokens.Radii.Card,
