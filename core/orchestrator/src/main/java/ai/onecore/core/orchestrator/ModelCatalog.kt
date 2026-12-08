@@ -15,6 +15,14 @@ data class ModelOption(
     val supportsReasoning: Boolean = false,
 )
 
+data class OpenCodeIntegration(
+    val id: String,
+    val name: String,
+    val supportsKey: Boolean,
+    val supportsOAuth: Boolean,
+    val isConnected: Boolean,
+)
+
 object BridgeCatalog {
     suspend fun fetchOpenCodeModels(bridge: BridgeProcessManager): List<ModelOption> = withContext(Dispatchers.IO) {
         if (!bridge.awaitReady(8000L)) return@withContext emptyList()
@@ -63,6 +71,75 @@ object BridgeCatalog {
     }.onFailure {
         android.util.Log.w("OneCoreModel", "queryOpenCodeModelsOnce failed: ${it.javaClass.simpleName}: ${it.message}")
     }.getOrDefault(emptyList())
+
+    suspend fun fetchOpenCodeIntegrations(bridge: BridgeProcessManager): List<OpenCodeIntegration> = withContext(Dispatchers.IO) {
+        if (!bridge.awaitReady(8000L)) return@withContext emptyList()
+        val first = queryIntegrationsOnce(bridge)
+        if (first.isNotEmpty()) return@withContext first
+        delay(1500)
+        queryIntegrationsOnce(bridge)
+    }
+
+    private fun queryIntegrationsOnce(bridge: BridgeProcessManager): List<OpenCodeIntegration> = runCatching {
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/integration").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 35000
+            bridge.applyAuth(this)
+        }
+        if (conn.responseCode !in 200..299) return@runCatching emptyList()
+        val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        val arr = root.optJSONArray("data") ?: return@runCatching emptyList()
+        val list = mutableListOf<OpenCodeIntegration>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("id")
+            val name = obj.optString("name").ifBlank { id }
+            val methods = obj.optJSONArray("methods")
+            var hasKey = false
+            var hasOAuth = false
+            if (methods != null) {
+                for (j in 0 until methods.length()) {
+                    when (methods.optJSONObject(j)?.optString("type")) {
+                        "key" -> hasKey = true
+                        "oauth" -> hasOAuth = true
+                    }
+                }
+            }
+            val conns = obj.optJSONArray("connections")
+            val connected = conns != null && conns.length() > 0
+            list.add(OpenCodeIntegration(id = id, name = name, supportsKey = hasKey, supportsOAuth = hasOAuth, isConnected = connected))
+        }
+        list.sortedWith(compareByDescending<OpenCodeIntegration> { it.isConnected }.thenBy { it.name.lowercase() })
+    }.getOrDefault(emptyList())
+
+    suspend fun connectOpenCodeKey(
+        bridge: BridgeProcessManager,
+        integrationId: String,
+        apiKey: String,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!bridge.awaitReady(8000L)) error("OpenCode bridge is not ready")
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/integration/$integrationId/connect/key").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                bridge.applyAuth(this)
+            }
+            val payload = org.json.JSONObject()
+                .put("key", apiKey.trim())
+                .put("label", "Added from OneCore")
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                error("HTTP $code: ${err.take(200)}")
+            }
+            Unit
+        }
+    }
 
     suspend fun startAntigravityGoogleLogin(bridge: BridgeProcessManager): Result<String> = withContext(Dispatchers.IO) {
         runCatching {

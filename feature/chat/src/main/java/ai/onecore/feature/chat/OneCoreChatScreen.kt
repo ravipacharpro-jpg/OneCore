@@ -15,6 +15,7 @@ import ai.onecore.core.orchestrator.ModelOption
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
+import ai.onecore.core.orchestrator.OpenCodeIntegration
 import ai.onecore.core.orchestrator.OrchestratorEvent
 import ai.onecore.core.orchestrator.TaskStepState
 import ai.onecore.core.vault.CapabilityManifest
@@ -135,6 +136,7 @@ fun OneCoreChatScreen(
     var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
     var reasoningLevel by remember { mutableStateOf("Auto") }
     var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
+    var availableIntegrations by remember { mutableStateOf<List<OpenCodeIntegration>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var currentSessionId by remember { mutableStateOf(resolvedHistoryRepo.newSessionId()) }
@@ -178,6 +180,7 @@ fun OneCoreChatScreen(
         modelsLoading = true
         scope.launch {
             availableModels = BridgeCatalog.fetchOpenCodeModels(bridge)
+            availableIntegrations = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
             modelsLoading = false
         }
     }
@@ -602,6 +605,7 @@ fun OneCoreChatScreen(
     if (showModelSheet) {
         ModelPickerSheet(
             models = availableModels,
+            integrations = availableIntegrations,
             isLoading = modelsLoading,
             selected = selectedModel,
             reasoningLevel = reasoningLevel,
@@ -609,6 +613,13 @@ fun OneCoreChatScreen(
             onSelect = {
                 selectedModel = it
                 showModelSheet = false
+            },
+            onConnectProviderKey = { integrationId, key ->
+                val res = BridgeCatalog.connectOpenCodeKey(bridge, integrationId, key)
+                if (res.isSuccess) {
+                    loadModels()
+                }
+                res
             },
             onRetry = ::loadModels,
             onDismiss = { showModelSheet = false },
@@ -1208,15 +1219,38 @@ private fun SettingsSheet(
 @Composable
 private fun ModelPickerSheet(
     models: List<ModelOption>,
+    integrations: List<OpenCodeIntegration>,
     isLoading: Boolean,
     selected: ModelOption?,
     reasoningLevel: String,
     onSelectReasoning: (String) -> Unit,
     onSelect: (ModelOption?) -> Unit,
+    onConnectProviderKey: suspend (String, String) -> Result<Unit>,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var activeTab by remember { mutableStateOf(0) } // 0 = Models, 1 = Providers (300+)
+    var searchQuery by remember { mutableStateOf("") }
+    var connectingProvider by remember { mutableStateOf<OpenCodeIntegration?>(null) }
+    var apiKeyInput by remember { mutableStateOf("") }
+    var connectError by remember { mutableStateOf<String?>(null) }
+    var connectingBusy by remember { mutableStateOf(false) }
+    val sheetScope = rememberCoroutineScope()
+
+    val filteredModels = remember(models, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) models else models.filter {
+            it.displayName.contains(q, ignoreCase = true) || it.providerId.contains(q, ignoreCase = true)
+        }
+    }
+    val filteredProviders = remember(integrations, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) integrations else integrations.filter {
+            it.name.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true)
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1256,7 +1290,103 @@ private fun ModelPickerSheet(
                     }
                 }
             }
-            if (isLoading && models.isEmpty()) {
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf("Models (${models.size})", "Providers (${integrations.size})").forEachIndexed { idx, label ->
+                    val active = activeTab == idx
+                    Surface(
+                        onClick = { activeTab = idx },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            modifier = Modifier.padding(vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text(if (activeTab == 0) "Search models..." else "Search 300+ providers (OpenAI, Groq, OpenRouter...)") },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Input,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            connectingProvider?.let { target ->
+                Surface(
+                    shape = OneCoreTokens.Radii.Card,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Connect ${target.name}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = { apiKeyInput = it },
+                            placeholder = { Text("Paste ${target.name} API key") },
+                            singleLine = true,
+                            shape = OneCoreTokens.Radii.Input,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (connectError != null) {
+                            Text(connectError.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    connectingProvider = null
+                                    apiKeyInput = ""
+                                    connectError = null
+                                },
+                                shape = OneCoreTokens.Radii.Pill,
+                            ) { Text("Cancel") }
+                            Surface(
+                                onClick = {
+                                    if (apiKeyInput.isNotBlank() && !connectingBusy) {
+                                        connectingBusy = true
+                                        connectError = null
+                                        sheetScope.launch {
+                                            val res = onConnectProviderKey(target.id, apiKeyInput)
+                                            connectingBusy = false
+                                            if (res.isSuccess) {
+                                                connectingProvider = null
+                                                apiKeyInput = ""
+                                                activeTab = 0
+                                            } else {
+                                                connectError = res.exceptionOrNull()?.message ?: "Failed to connect key"
+                                            }
+                                        }
+                                    }
+                                },
+                                shape = OneCoreTokens.Radii.Pill,
+                                color = MaterialTheme.colorScheme.primary,
+                            ) {
+                                Text(
+                                    text = if (connectingBusy) "Saving..." else "Save Key",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isLoading && models.isEmpty() && integrations.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1264,32 +1394,87 @@ private fun ModelPickerSheet(
                 ) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Text(
-                        text = "Loading models from OpenCode bridge...",
+                        text = "Loading models & providers from OpenCode...",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-            } else if (models.isEmpty()) {
-                Text(
-                    text = "Install OpenCode in Settings to load built-in free and provider models.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(onClick = onRetry, shape = OneCoreTokens.Radii.Pill) {
-                    Text("Retry")
+            } else if (activeTab == 0) {
+                if (filteredModels.isEmpty()) {
+                    Text(
+                        text = if (models.isEmpty()) "No models loaded yet. Tap Retry or connect a provider." else "No matching models.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedButton(onClick = onRetry, shape = OneCoreTokens.Radii.Pill) {
+                        Text("Retry")
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().height(300.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(filteredModels, key = { "${it.providerId}/${it.modelId}" }) { m ->
+                            val isSel = selected?.modelId == m.modelId && selected.providerId == m.providerId
+                            Surface(
+                                onClick = { onSelect(m) },
+                                shape = OneCoreTokens.Radii.Card,
+                                color = if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(m.providerId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (m.supportsReasoning) {
+                                            Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
+                                                Text(
+                                                    text = "Thinking",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                        if (m.isFree) {
+                                            Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
+                                                Text(
+                                                    text = "Free",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(320.dp),
+                    modifier = Modifier.fillMaxWidth().height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(models, key = { "${it.providerId}/${it.modelId}" }) { m ->
-                        val isSel = selected?.modelId == m.modelId && selected.providerId == m.providerId
+                    items(filteredProviders, key = { it.id }) { p ->
                         Surface(
-                            onClick = { onSelect(m) },
+                            onClick = {
+                                if (p.supportsKey) {
+                                    connectingProvider = p
+                                    apiKeyInput = ""
+                                    connectError = null
+                                }
+                            },
                             shape = OneCoreTokens.Radii.Card,
-                            color = if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                            color = if (p.isConnected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, if (p.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -1297,30 +1482,23 @@ private fun ModelPickerSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(m.providerId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(p.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (m.supportsReasoning) {
-                                        Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
-                                            Text(
-                                                text = "Thinking",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
-                                    if (m.isFree) {
-                                        Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
-                                            Text(
-                                                text = "Free",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            )
-                                        }
-                                    }
+                                Surface(
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = if (p.isConnected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            p.isConnected -> "Connected"
+                                            p.supportsKey -> "Add Key"
+                                            else -> "OAuth"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (p.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
                                 }
                             }
                         }
