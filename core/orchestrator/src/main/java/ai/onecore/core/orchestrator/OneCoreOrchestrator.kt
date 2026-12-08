@@ -16,6 +16,8 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
@@ -409,8 +411,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         var stablePolls = 0
         var silentPolls = 0
 
-        @Volatile var sseIdle = false
-        @Volatile var sseError: String? = null
+        val sseIdle = AtomicBoolean(false)
+        val sseError = AtomicReference<String?>(null)
         val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
         coroutineScope {
@@ -458,16 +460,16 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                 }
                                 "session.execution.failed" -> {
                                     val msg = d.optJSONObject("error")?.optString("message").orEmpty()
-                                    if (msg.isNotBlank()) sseError = msg
-                                    sseIdle = true
+                                    if (msg.isNotBlank()) sseError.set(msg)
+                                    sseIdle.set(true)
                                     wakeChannel.trySend(Unit)
                                 }
                                 "session.idle", "session.execution.succeeded", "session.execution.interrupted" -> {
-                                    sseIdle = true
+                                    sseIdle.set(true)
                                     wakeChannel.trySend(Unit)
                                 }
                                 "session.execution.started" -> {
-                                    sseIdle = false
+                                    sseIdle.set(false)
                                     wakeChannel.trySend(Unit)
                                 }
                                 "session.tool.called", "session.text.ended", "message.part.updated", "message.updated" -> {
@@ -504,7 +506,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         silentPolls++
                         continue
                     }
-                    var sessionIdle = sseIdle
+                    var sessionIdle = sseIdle.get()
                     for (i in 0 until arr.length()) {
                         val item = arr.optJSONObject(i) ?: continue
                         if (item.optString("type") == "idle") {
@@ -614,8 +616,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     }
                     val combinedText = turnTextBlocks.joinToString("\n\n").trim()
                     val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
-                    if (sseError != null && combinedText.isBlank() && !anyRunningTool) {
-                        error(sseError!!)
+                    val sseErrStr = sseError.get()
+                    if (sseErrStr != null && combinedText.isBlank() && !anyRunningTool) {
+                        error(sseErrStr)
                     }
                     if (hasLatestAssistant && combinedText.isNotBlank()) {
                         if (combinedText != lastStreamed) {
@@ -637,7 +640,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             )
                         }
                     } else if (sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 6)) {
-                        val errMsg = sseError ?: lastRetryErr
+                        val errMsg = sseError.get() ?: lastRetryErr
                         if (!errMsg.isNullOrBlank()) error(errMsg)
                         return@coroutineScope LocalOpenCodeOutcome(
                             text = "Task completed.",
@@ -648,7 +651,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 if (lastStreamed.isNotBlank()) {
                     return@coroutineScope LocalOpenCodeOutcome(text = lastStreamed, toolSteps = emptyList())
                 }
-                error(sseError ?: lastRetryErr ?: "Timed out waiting for OpenCode response")
+                error(sseError.get() ?: lastRetryErr ?: "Timed out waiting for OpenCode response")
             } finally {
                 sseJob.cancel()
             }
