@@ -26,6 +26,8 @@ import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
 import android.content.Intent
 import android.net.Uri
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -73,6 +75,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,6 +97,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -175,6 +179,53 @@ fun OneCoreChatScreen(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
+
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                engine?.language = java.util.Locale.getDefault()
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {}
+                    override fun onDone(utteranceId: String?) {
+                        if (speakingMessageId == utteranceId) speakingMessageId = null
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (speakingMessageId == utteranceId) speakingMessageId = null
+                    }
+                })
+                ttsReady = true
+            }
+        }
+        engine
+    }
+
+    DisposableEffect(tts) {
+        onDispose {
+            runCatching { tts.stop(); tts.shutdown() }
+        }
+    }
+
+    fun toggleSpeak(messageId: String, rawText: String) {
+        if (speakingMessageId == messageId) {
+            tts.stop()
+            speakingMessageId = null
+            return
+        }
+        if (!ttsReady) return
+        val clean = rawText
+            .replace(Regex("```[\\s\\S]*?```"), " code snippet ")
+            .replace("`", "")
+            .replace("**", "")
+            .replace("#", "")
+            .trim()
+        if (clean.isBlank()) return
+        speakingMessageId = messageId
+        tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
+    }
 
     LaunchedEffect(messages.size, liveSteps.size) {
         if (messages.isNotEmpty()) {
@@ -504,6 +555,8 @@ fun OneCoreChatScreen(
                             val msg = messages[idx]
                             MessageBubble(
                                 msg = msg,
+                                isSpeaking = speakingMessageId == msg.id,
+                                onSpeakToggle = { toggleSpeak(msg.id, msg.text) },
                                 onCopy = {
                                     clipboard.setText(AnnotatedString(msg.text))
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -849,6 +902,8 @@ private fun OneCoreComposer(
 @Composable
 private fun MessageBubble(
     msg: ChatMessage,
+    isSpeaking: Boolean = false,
+    onSpeakToggle: (() -> Unit)? = null,
     onCopy: () -> Unit = {},
     onEdit: (() -> Unit)? = null,
     onRegenerate: (() -> Unit)? = null,
@@ -921,6 +976,25 @@ private fun MessageBubble(
                         color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (onSpeakToggle != null) {
+                    Row(
+                        modifier = Modifier.clickable { onSpeakToggle() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Rounded.Stop else Icons.Rounded.VolumeUp,
+                            contentDescription = if (isSpeaking) "Stop audio" else "Listen",
+                            modifier = Modifier.size(13.dp),
+                            tint = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = if (isSpeaking) "Stop" else "Listen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSpeaking) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 if (onRegenerate != null) {
                     Row(
                         modifier = Modifier.clickable { onRegenerate() }.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -954,9 +1028,7 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
                     text = "${steps.size} execution steps",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Medium,
-                    modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(focusRequester),
+                    modifier = Modifier.weight(1f),
                 )
                 Icon(Icons.Rounded.ExpandMore, contentDescription = null, modifier = Modifier.size(18.dp))
             }
@@ -1309,9 +1381,7 @@ private fun ModelPickerSheet(
                         shape = OneCoreTokens.Radii.Pill,
                         color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
                         border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(focusRequester),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = level,
@@ -1336,9 +1406,7 @@ private fun ModelPickerSheet(
                         onClick = { activeTab = idx },
                         shape = OneCoreTokens.Radii.Pill,
                         color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier
-                        .weight(1f)
-                        .focusRequester(focusRequester),
+                        modifier = Modifier.weight(1f),
                     ) {
                         Text(
                             text = label,
