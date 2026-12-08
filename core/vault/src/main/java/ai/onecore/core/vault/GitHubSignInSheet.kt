@@ -63,9 +63,15 @@ fun GitHubSignInSheet(
     var deviceCode by remember { mutableStateOf<GitHubDeviceCode?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    fun copyAndOpenBrowser(code: GitHubDeviceCode) {
+    fun copyCodeOnly(code: GitHubDeviceCode) {
+        val cleanCode = code.userCode.replace("-", "").trim()
         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cb?.setPrimaryClip(ClipData.newPlainText("GitHub Device Code", code.userCode))
+        cb?.setPrimaryClip(ClipData.newPlainText("GitHub Device Code", cleanCode))
+        android.widget.Toast.makeText(context, "Copied $cleanCode", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun copyAndOpenBrowser(code: GitHubDeviceCode) {
+        copyCodeOnly(code)
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(code.verificationUri))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

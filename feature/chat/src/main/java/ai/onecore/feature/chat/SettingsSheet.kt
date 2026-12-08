@@ -134,7 +134,7 @@ fun SettingsSheet(
                 null -> {
                     val installedCount = moduleInfos.count { it.state is ModuleInstallState.Installed }
                     val gh = manifest.providers.firstOrNull { it.provider == "github" }
-                    val connectedCount = manifest.providers.count { it.isConnected }
+                    val connectedCount = manifest.providers.count { it.isConnected && !it.provider.equals("github", ignoreCase = true) }
 
                     SettingsSectionGroup(title = "WORKSPACE") {
                         SettingsGroupRow(
@@ -316,7 +316,9 @@ fun SettingsSheet(
                 }
 
                 "accounts" -> {
-                    manifest.providers.forEach { cred ->
+                    manifest.providers
+                        .filterNot { it.provider.equals("github", ignoreCase = true) }
+                        .forEach { cred ->
                         Surface(
                             onClick = { onRequestToken(cred.provider) },
                             shape = OneCoreTokens.Radii.Card,

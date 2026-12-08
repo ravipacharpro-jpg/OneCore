@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -153,7 +154,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
@@ -176,6 +179,12 @@ private data class AttachedUpload(
     val mimeType: String,
 )
 
+private fun isImageUpload(upload: AttachedUpload): Boolean {
+    if (upload.mimeType.startsWith("image/", ignoreCase = true)) return true
+    val lower = upload.name.lowercase()
+    return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") || lower.endsWith(".gif")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OneCoreChatScreen(
@@ -186,6 +195,8 @@ fun OneCoreChatScreen(
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val resolvedHistoryRepo = historyRepo ?: remember(context) { ChatHistoryRepository(context.applicationContext) }
     val manifest by vault.manifest.collectAsState()
     val moduleInfos by moduleManager.modules.collectAsState()
@@ -542,7 +553,7 @@ fun OneCoreChatScreen(
         isRunning = false
     }
 
-    fun dispatchPrompt(promptToAgent: String, displayPrompt: String = promptToAgent) {
+    fun dispatchPrompt(promptToAgent: String, displayPrompt: String = promptToAgent, userImagePath: String? = null) {
         if (promptToAgent.isEmpty() || isRunning) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val editIdx = editingIndex
@@ -552,46 +563,52 @@ fun OneCoreChatScreen(
             }
             editingIndex = null
         }
-        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt))
+        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
         liveSteps.clear()
         streamingText = ""
         activeRemoteSessionId = null
         isRunning = true
         val sessionIdForRun = currentSessionId
         activeRunJob = scope.launch {
-            resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-            orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
-                when (event) {
-                    is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
-                    is OrchestratorEvent.StepUpdate -> {
-                        val idx = liveSteps.indexOfFirst { it.id == event.step.id }
-                        if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
-                    }
-                    is OrchestratorEvent.ContentDelta -> {
-                        streamingText = event.text
-                    }
-                    is OrchestratorEvent.ImageProgress -> {
-                        imageGenProgress = event.percent to event.status
-                    }
-                    is OrchestratorEvent.NeedsToken -> {
-                        pendingTokenRequest = TokenRequestPayload(
-                            requestId = "${event.provider}-${System.currentTimeMillis()}",
-                            provider = event.provider,
-                            accountLabel = "default",
-                            reason = event.reason,
-                            scopes = listOf("api"),
-                        )
-                    }
-                    is OrchestratorEvent.Completed -> {
-                        liveSteps.clear()
-                        streamingText = ""
-                        imageGenProgress = null
-                        activeRemoteSessionId = null
-                        messages.add(event.finalMessage)
-                        resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-                        isRunning = false
+            try {
+                resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+                orchestrator.dispatch(activeAgent, promptToAgent, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
+                    when (event) {
+                        is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
+                        is OrchestratorEvent.StepUpdate -> {
+                            val idx = liveSteps.indexOfFirst { it.id == event.step.id }
+                            if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
+                        }
+                        is OrchestratorEvent.ContentDelta -> {
+                            streamingText = event.text
+                        }
+                        is OrchestratorEvent.ImageProgress -> {
+                            imageGenProgress = event.percent to event.status
+                        }
+                        is OrchestratorEvent.NeedsToken -> {
+                            pendingTokenRequest = TokenRequestPayload(
+                                requestId = "${event.provider}-${System.currentTimeMillis()}",
+                                provider = event.provider,
+                                accountLabel = "default",
+                                reason = event.reason,
+                                scopes = listOf("api"),
+                            )
+                        }
+                        is OrchestratorEvent.Completed -> {
+                            liveSteps.clear()
+                            streamingText = ""
+                            imageGenProgress = null
+                            activeRemoteSessionId = null
+                            messages.add(event.finalMessage)
+                            resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+                            isRunning = false
+                        }
                     }
                 }
+            } finally {
+                isRunning = false
+                imageGenProgress = null
+                activeRemoteSessionId = null
             }
         }
     }
@@ -620,13 +637,17 @@ fun OneCoreChatScreen(
             val header = files.joinToString("\n") { "[Attached ${it.mimeType}: ${it.localPath}]" }
             if (rawText.isEmpty()) "Analyze the attached files:\n$header" else "$header\n\n$rawText"
         }
-        val displayPrompt = if (files.isEmpty()) {
-            rawText
-        } else {
-            val shortNames = files.joinToString(", ") { truncateFileName(it.name) }
-            if (rawText.isEmpty()) "Attached: $shortNames" else "Attached: $shortNames\n$rawText"
+        val firstImage = files.firstOrNull { isImageUpload(it) }?.localPath
+        val nonImageFiles = files.filterNot { isImageUpload(it) }
+        val displayPrompt = when {
+            files.isEmpty() -> rawText
+            firstImage != null && nonImageFiles.isEmpty() -> rawText
+            else -> {
+                val shortNames = nonImageFiles.ifEmpty { files }.joinToString(", ") { truncateFileName(it.name) }
+                if (rawText.isEmpty()) "Attached: $shortNames" else "Attached: $shortNames\n$rawText"
+            }
         }
-        dispatchPrompt(fullPrompt, displayPrompt)
+        dispatchPrompt(fullPrompt, displayPrompt, firstImage)
     }
 
     ModalNavigationDrawer(
@@ -785,7 +806,11 @@ fun OneCoreChatScreen(
                     activeAgent = activeAgent,
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
-                    onOpenMenu = { scope.launch { drawerState.open() } },
+                    onOpenMenu = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        scope.launch { drawerState.open() }
+                    },
                     onOpenModels = {
                         showModelSheet = true
                         loadModels()
@@ -1215,32 +1240,82 @@ private fun OneCoreComposer(
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     attachedFiles.forEach { f ->
-                        Surface(
-                            shape = OneCoreTokens.Radii.Pill,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = f.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 150.dp),
-                                )
-                                Icon(
-                                    Icons.Rounded.Close,
-                                    contentDescription = "Remove attachment",
+                        if (isImageUpload(f)) {
+                            val thumb = remember(f.localPath) {
+                                runCatching {
+                                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                                    BitmapFactory.decodeFile(f.localPath, opts)?.asImageBitmap()
+                                }.getOrNull()
+                            }
+                            Box(modifier = Modifier.size(56.dp)) {
+                                if (thumb != null) {
+                                    Image(
+                                        bitmap = thumb,
+                                        contentDescription = f.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(OneCoreTokens.Radii.Card),
+                                    )
+                                } else {
+                                    Surface(
+                                        shape = OneCoreTokens.Radii.Card,
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxSize(),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Rounded.Image, contentDescription = f.name, modifier = Modifier.size(22.dp))
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    onClick = { onRemoveAttachment(f.localPath) },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                                     modifier = Modifier
-                                        .size(14.dp)
-                                        .clickable { onRemoveAttachment(f.localPath) },
-                                )
+                                        .align(Alignment.TopEnd)
+                                        .padding(3.dp)
+                                        .size(18.dp),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "Remove attachment",
+                                            modifier = Modifier.size(12.dp),
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Surface(
+                                shape = OneCoreTokens.Radii.Pill,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = truncateFileName(f.name),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp),
+                                    )
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Remove attachment",
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clickable { onRemoveAttachment(f.localPath) },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1398,12 +1473,42 @@ private fun MessageBubble(
             modifier = Modifier.widthIn(max = 320.dp),
         ) {
             if (msg.isUser) {
-                Text(
-                    text = msg.text,
-                    color = Color.White,
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                )
+                val userBmp = remember(msg.imagePath) {
+                    msg.imagePath?.let { path ->
+                        runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+                    }
+                }
+                if (userBmp != null) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Image(
+                            bitmap = userBmp,
+                            contentDescription = "Attached photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .clip(OneCoreTokens.Radii.Card),
+                        )
+                        if (msg.text.isNotBlank()) {
+                            Text(
+                                text = msg.text,
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = msg.text,
+                        color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
             } else if (!msg.imagePath.isNullOrBlank()) {
                 val bmp = remember(msg.imagePath) {
                     runCatching { BitmapFactory.decodeFile(msg.imagePath)?.asImageBitmap() }.getOrNull()
@@ -1416,15 +1521,17 @@ private fun MessageBubble(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(260.dp)
+                                .heightIn(max = 260.dp)
                                 .clip(OneCoreTokens.Radii.Card),
                         )
                     }
-                    Text(
-                        text = msg.text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (msg.text.isNotBlank()) {
+                        OneCoreMarkdownText(
+                            markdown = msg.text,
+                            textColor = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
                 }
             } else {
                 OneCoreMarkdownText(

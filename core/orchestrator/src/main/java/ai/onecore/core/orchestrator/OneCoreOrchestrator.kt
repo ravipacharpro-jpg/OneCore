@@ -135,7 +135,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             localRes.fold(
                 onSuccess = { outcome ->
                     // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
-                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, steps = outcome.toolSteps)))
+                    val resolvedImage = extractGeneratedImagePath(outcome.text, bridge)
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, imagePath = resolvedImage, steps = outcome.toolSteps)))
                 },
                 onFailure = { err ->
                     val failStep = AgentStep(title = "OpenCode Error", detail = err.message ?: "OpenCode error", state = TaskStepState.FAILED)
@@ -213,11 +214,29 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     }.flowOn(Dispatchers.IO)
 
     private fun isImageGenerationPrompt(prompt: String): Boolean {
+        if (prompt.contains("[Attached ")) return false
         val lower = prompt.trim().lowercase()
         if (lower.startsWith("/image") || lower.startsWith("/img")) return true
         val verbs = listOf("generate ", "create ", "draw ", "make ", "bnao ", "banao ")
         val nouns = listOf("image", "photo", "picture", "wallpaper", "illustration", "art", "logo")
         return verbs.any { lower.contains(it) } && nouns.any { lower.contains(it) }
+    }
+
+    private fun extractGeneratedImagePath(replyText: String, bridge: BridgeProcessManager): String? {
+        val regex = Regex("""([A-Za-z0-9_./-]+\.(?:png|jpg|jpeg|webp))""", RegexOption.IGNORE_CASE)
+        val workspaceDir = File(bridge.homeDir, "workspace")
+        val matches = regex.findAll(replyText).map { it.groupValues[1].trim('`', '"', '\'', '(', ')') }.toList().reversed()
+        for (raw in matches) {
+            val candidates = listOf(
+                File(raw),
+                File(workspaceDir, raw),
+                File(bridge.homeDir, raw),
+            )
+            val hit = candidates.firstOrNull { it.isAbsolute && it.exists() && it.isFile && it.length() > 0L }
+                ?: candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0L }
+            if (hit != null) return hit.absolutePath
+        }
+        return null
     }
 
     private data class LocalOpenCodeOutcome(val text: String, val toolSteps: List<AgentStep>)
