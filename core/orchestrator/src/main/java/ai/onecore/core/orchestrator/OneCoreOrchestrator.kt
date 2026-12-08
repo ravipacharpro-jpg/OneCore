@@ -948,6 +948,7 @@ class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : Agent
                     put("HOME", b.homeDir.absolutePath)
                     put("PREFIX", b.prefixDir.absolutePath)
                     put("TMPDIR", File(b.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
+                    put("LD_LIBRARY_PATH", "${b.prefixDir.absolutePath}/lib:${b.prefixDir.absolutePath}/glibc/lib")
                     put("PATH", "${b.homeDir.absolutePath}/.npm-global/bin:${b.prefixDir.absolutePath}/bin:/system/bin")
                 }
             }

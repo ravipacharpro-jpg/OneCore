@@ -25,6 +25,7 @@ enum class ManagedModuleId(
 ) {
     LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", null),
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent", "anomalyco/opencode"),
+    GEMINI_CLI("gemini_cli", "Gemini CLI", "Google OAuth coding agent (Node + CLI)", "google-gemini/gemini-cli"),
     OBSCURA("obscura", "Obscura Browser", "Headless Rust agent browser", "h4ckf0r0day/obscura"),
     ADB_TOOLS("adb_tools", "ADB Tools", "Wireless ADB & device control", null),
 }
@@ -127,12 +128,14 @@ class ModuleManager(
         val binaryPresent = when (mod) {
             ManagedModuleId.LINUX_ENV -> File(bridge.prefixDir, "bin/bash").exists() && File(bridge.prefixDir, "bin/curl").exists()
             ManagedModuleId.OPENCODE -> File(bridge.homeDir, ".opencode/bin/opencode").exists()
+            ManagedModuleId.GEMINI_CLI -> GoogleCliAccountManager(bridge).findGeminiBinary() != null
             ManagedModuleId.OBSCURA -> File(bridge.prefixDir, "bin/obscura").exists()
             ManagedModuleId.ADB_TOOLS -> File(bridge.prefixDir, "bin/adb").exists()
         }
         val installedVer = prefs.getString("ver_${mod.id}", null) ?: when {
             mod == ManagedModuleId.LINUX_ENV && binaryPresent -> "termux-bootstrap"
             mod == ManagedModuleId.OPENCODE && binaryPresent -> "opencode-cli"
+            mod == ManagedModuleId.GEMINI_CLI && binaryPresent -> "gemini-cli"
             mod == ManagedModuleId.OBSCURA && binaryPresent -> "v0.2.8"
             mod == ManagedModuleId.ADB_TOOLS && binaryPresent -> "android-tools"
             else -> null
@@ -201,6 +204,28 @@ class ModuleManager(
             }
             if (mod == ManagedModuleId.ADB_TOOLS) {
                 installAdbTools()
+                return@launch
+            }
+            if (mod == ManagedModuleId.GEMINI_CLI) {
+                setState(mod, ModuleInstallState.Downloading(0.25f))
+                val res = GoogleCliAccountManager(bridge).ensureGeminiCliInstalled { status ->
+                    if (status.contains("gemini-cli", ignoreCase = true)) {
+                        setState(mod, ModuleInstallState.Downloading(0.75f))
+                    }
+                }
+                res.fold(
+                    onSuccess = {
+                        setState(mod, ModuleInstallState.Installing)
+                        val resolvedVer = mod.githubRepo?.let { fetchLatestReleaseTag(it)?.first }
+                            ?: prefs.getString("upd_${mod.id}", null)
+                            ?: "gemini-cli"
+                        prefs.edit().putString("ver_${mod.id}", resolvedVer).remove("upd_${mod.id}").apply()
+                        setState(mod, ModuleInstallState.Installed(version = resolvedVer, updateVersion = null))
+                    },
+                    onFailure = { err ->
+                        setState(mod, ModuleInstallState.Failed(err.message?.take(120) ?: "Gemini CLI install failed"))
+                    },
+                )
                 return@launch
             }
 
@@ -332,6 +357,10 @@ class ModuleManager(
                 }
                 ManagedModuleId.ADB_TOOLS -> {
                     File(bridge.prefixDir, "bin/adb").delete()
+                }
+                ManagedModuleId.GEMINI_CLI -> {
+                    File(bridge.homeDir, ".npm-global/bin/gemini").delete()
+                    File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli").deleteRecursively()
                 }
             }
             File(rootDir, mod.id).deleteRecursively()

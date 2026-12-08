@@ -152,6 +152,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     put("HOME", bridge.homeDir.absolutePath)
                     put("PREFIX", bridge.prefixDir.absolutePath)
                     put("TMPDIR", File(bridge.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
+                    put("LD_LIBRARY_PATH", "${bridge.prefixDir.absolutePath}/lib:${bridge.prefixDir.absolutePath}/glibc/lib")
                     put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
                     put("BROWSER", "echo")
                     put("NO_BROWSER", "false")
@@ -208,6 +209,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 put("HOME", bridge.homeDir.absolutePath)
                 put("PREFIX", bridge.prefixDir.absolutePath)
                 put("TMPDIR", File(bridge.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
+                put("LD_LIBRARY_PATH", "${bridge.prefixDir.absolutePath}/lib:${bridge.prefixDir.absolutePath}/glibc/lib")
                 put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
             }
         }

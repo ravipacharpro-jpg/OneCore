@@ -390,6 +390,8 @@ fun SettingsSheet(
                                     onOpenObscura()
                                 } else if (info.module == ManagedModuleId.OPENCODE) {
                                     onSelectAgent(AgentKind.OPENCODE)
+                                } else if (info.module == ManagedModuleId.GEMINI_CLI && info.state is ModuleInstallState.Installed) {
+                                    onSelectAgent(AgentKind.GEMINI_CLI)
                                 }
                             },
                             shape = OneCoreTokens.Radii.Card,

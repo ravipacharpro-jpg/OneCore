@@ -927,6 +927,7 @@ fun OneCoreChatScreen(
                     },
                     onOpenModels = {
                         if (activeAgent == AgentKind.GEMINI_CLI) {
+                            settingsInitialCategory = "google_accounts"
                             showSettingsSheet = true
                         } else {
                             showModelSheet = true
@@ -995,6 +996,7 @@ fun OneCoreChatScreen(
                 if (messages.isEmpty()) {
                     val coreReady = moduleInfos.any { it.module == ManagedModuleId.OPENCODE && it.state is ModuleInstallState.Installed }
                     EmptyWorkspaceState(
+                        activeAgent = activeAgent,
                         showSetupBanner = !coreReady,
                         onOpenSetup = { showSetupSheet = true },
                         onAttachMedia = {
@@ -2265,6 +2267,7 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 
 @Composable
 private fun EmptyWorkspaceState(
+    activeAgent: AgentKind = AgentKind.OPENCODE,
     showSetupBanner: Boolean,
     onOpenSetup: () -> Unit,
     onAttachMedia: () -> Unit,
@@ -2283,7 +2286,7 @@ private fun EmptyWorkspaceState(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         ) {
             Text(
-                text = "OneCore · OpenCode",
+                text = "OneCore · ${activeAgent.displayName}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
