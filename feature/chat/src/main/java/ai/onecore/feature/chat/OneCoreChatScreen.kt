@@ -254,7 +254,8 @@ fun OneCoreChatScreen(
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
-    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Aarav") ?: "Aarav") }
+    var selectedVoiceName by remember { mutableStateOf(uiPrefs.getString("tts_voice_name", "") ?: "") }
+    var speechRate by remember { mutableFloatStateOf(uiPrefs.getFloat("tts_speech_rate", 0.90f)) }
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -436,11 +437,24 @@ fun OneCoreChatScreen(
 
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     var ttsReady by remember { mutableStateOf(false) }
+    var enInVoices by remember { mutableStateOf<List<String>>(emptyList()) }
+    var hiInVoices by remember { mutableStateOf<List<String>>(emptyList()) }
     val tts = remember(context) {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
-                engine?.language = java.util.Locale.getDefault()
+                engine?.language = java.util.Locale("en", "IN")
+                val all = runCatching { engine?.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+                enInVoices = all
+                    .filter { it.locale.language == "en" && it.locale.country == "IN" && !it.isNetworkConnectionRequired }
+                    .ifEmpty { all.filter { it.locale.language == "en" && it.locale.country == "IN" } }
+                    .sortedBy { it.name }
+                    .map { it.name }
+                hiInVoices = all
+                    .filter { it.locale.language == "hi" && it.locale.country == "IN" && !it.isNetworkConnectionRequired }
+                    .ifEmpty { all.filter { it.locale.language == "hi" && it.locale.country == "IN" } }
+                    .sortedBy { it.name }
+                    .map { it.name }
                 engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {}
                     override fun onDone(utteranceId: String?) {
@@ -463,8 +477,8 @@ fun OneCoreChatScreen(
         }
     }
 
-    fun toggleSpeak(messageId: String, rawText: String) {
-        if (speakingMessageId == messageId) {
+    fun toggleSpeak(messageId: String, rawText: String, previewVoiceName: String? = null) {
+        if (previewVoiceName == null && speakingMessageId == messageId) {
             tts.stop()
             speakingMessageId = null
             return
@@ -478,48 +492,26 @@ fun OneCoreChatScreen(
             .trim()
         if (clean.isBlank()) return
         speakingMessageId = messageId
-        val hasHindi = Regex("[\\u0900-\\u097F]").containsMatchIn(clean)
-        val targetLocale = when {
-            hasHindi -> java.util.Locale("hi", "IN")
-            voicePreset == "Clara" -> java.util.Locale.US
-            voicePreset == "Rohan" -> java.util.Locale("en", "IN")
-            else -> java.util.Locale("en", "IN")
-        }
-        runCatching { tts.language = targetLocale }
 
-        val bestVoices = runCatching {
-            tts.voices
-                ?.filter { !it.isNetworkConnectionRequired && it.locale.language == targetLocale.language }
-                ?.sortedByDescending { it.quality }
-                .orEmpty()
-        }.getOrDefault(emptyList())
-
-        fun pickVoice(index: Int): android.speech.tts.Voice? =
-            if (bestVoices.isNotEmpty()) bestVoices[index % bestVoices.size] else null
-
-        when (voicePreset) {
-            "Ananya" -> {
-                pickVoice(1)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(0.98f)
-                tts.setPitch(1.03f)
+        val targetName = previewVoiceName ?: selectedVoiceName
+        val allVoices = runCatching { tts.voices?.toList().orEmpty() }.getOrDefault(emptyList())
+        val exactVoice = targetName.takeIf { it.isNotBlank() }?.let { n -> allVoices.firstOrNull { it.name == n } }
+        if (exactVoice != null) {
+            runCatching {
+                tts.language = exactVoice.locale
+                tts.voice = exactVoice
             }
-            "Rohan" -> {
-                pickVoice(0)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(0.98f)
-                tts.setPitch(0.98f)
-            }
-            "Clara" -> {
-                pickVoice(0)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(0.97f)
-                tts.setPitch(1.02f)
-            }
-            else -> {
-                // Aarav (Hindi + EN · Natural)
-                pickVoice(0)?.let { runCatching { tts.voice = it } }
-                tts.setSpeechRate(0.96f)
-                tts.setPitch(0.98f)
+        } else {
+            val hasHindi = Regex("[\\u0900-\\u097F]").containsMatchIn(clean)
+            val fallbackLocale = if (hasHindi) java.util.Locale("hi", "IN") else java.util.Locale("en", "IN")
+            runCatching { tts.language = fallbackLocale }
+            val fallbackName = if (hasHindi) hiInVoices.firstOrNull() else enInVoices.firstOrNull()
+            fallbackName?.let { fn -> allVoices.firstOrNull { it.name == fn } }?.let { fv ->
+                runCatching { tts.voice = fv }
             }
         }
+        tts.setSpeechRate(speechRate)
+        tts.setPitch(1.0f)
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
     }
 
@@ -1098,19 +1090,32 @@ fun OneCoreChatScreen(
             manifest = manifest,
             moduleInfos = moduleInfos,
             chatFontScale = chatFontScale,
-            voicePreset = voicePreset,
+            enInVoices = enInVoices,
+            hiInVoices = hiInVoices,
+            selectedVoiceName = selectedVoiceName,
+            speechRate = speechRate,
             modelCount = availableModels.size,
             providerCount = availableIntegrations.size,
             onChangeFontScale = { scale ->
                 chatFontScale = scale
                 uiPrefs.edit().putFloat("font_scale", scale).apply()
             },
-            onChangeVoicePreset = { preset ->
-                voicePreset = preset
-                uiPrefs.edit().putString("voice_preset", preset).apply()
+            onSelectVoiceName = { voiceName, sampleText ->
+                selectedVoiceName = voiceName
+                uiPrefs.edit().putString("tts_voice_name", voiceName).apply()
+                toggleSpeak("settings-test-$voiceName", sampleText, previewVoiceName = voiceName)
+            },
+            onChangeSpeechRate = { rate ->
+                speechRate = rate
+                uiPrefs.edit().putFloat("tts_speech_rate", rate).apply()
             },
             onTestVoice = {
-                toggleSpeak("settings-test", "OneCore voice preview is ready.")
+                val sample = if (selectedVoiceName in hiInVoices) {
+                    "नमस्ते, यह आपकी चुनी हुई हिंदी इंडिया आवाज़ है।"
+                } else {
+                    "Hello, this is your selected English India voice."
+                }
+                toggleSpeak("settings-test", sample)
             },
             agentAccessMode = agentAccessMode,
             onChangeAgentAccessMode = { mode ->

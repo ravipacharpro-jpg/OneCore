@@ -83,12 +83,16 @@ fun SettingsSheet(
     manifest: CapabilityManifest,
     moduleInfos: List<ManagedModuleInfo>,
     chatFontScale: Float,
-    voicePreset: String,
+    enInVoices: List<String>,
+    hiInVoices: List<String>,
+    selectedVoiceName: String,
+    speechRate: Float,
     agentAccessMode: String,
     modelCount: Int,
     providerCount: Int,
     onChangeFontScale: (Float) -> Unit,
-    onChangeVoicePreset: (String) -> Unit,
+    onSelectVoiceName: (String, String) -> Unit,
+    onChangeSpeechRate: (Float) -> Unit,
     onChangeAgentAccessMode: (String) -> Unit,
     onTestVoice: () -> Unit,
     onSelectAgent: (AgentKind) -> Unit,
@@ -212,7 +216,16 @@ fun SettingsSheet(
                             icon = Icons.Rounded.VolumeUp,
                             badgeColor = Color(0xFFFF9F0A),
                             title = "Voice & Appearance",
-                            subtitle = "$voicePreset · Text Size",
+                            subtitle = run {
+                                val enIdx = enInVoices.indexOf(selectedVoiceName)
+                                val hiIdx = hiInVoices.indexOf(selectedVoiceName)
+                                val voiceLabel = when {
+                                    enIdx >= 0 -> "English India · Voice ${enIdx + 1}"
+                                    hiIdx >= 0 -> "Hindi India · Voice ${hiIdx + 1}"
+                                    else -> "English India / Hindi India"
+                                }
+                                "$voiceLabel · Text Size"
+                            },
                             onClick = { category = "voice" },
                         )
                     }
@@ -396,46 +409,96 @@ fun SettingsSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("AI Voice Character", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Speech Voices", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Surface(
                             onClick = onTestVoice,
                             shape = OneCoreTokens.Radii.Pill,
                             color = MaterialTheme.colorScheme.surfaceVariant,
                         ) {
-                            Text("Test Voice", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                            Text("Test Audio", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                         }
                     }
+
+                    Text("English India", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    if (enInVoices.isEmpty()) {
+                        Text("No English India TTS voices detected yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            enInVoices.take(4).forEachIndexed { idx, voiceName ->
+                                val active = selectedVoiceName == voiceName
+                                Surface(
+                                    onClick = { onSelectVoiceName(voiceName, "Hello, this is English India voice ${idx + 1}.") },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = "Voice ${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Hindi India", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    if (hiInVoices.isEmpty()) {
+                        Text("No Hindi India TTS voices detected yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            hiInVoices.take(4).forEachIndexed { idx, voiceName ->
+                                val active = selectedVoiceName == voiceName
+                                Surface(
+                                    onClick = { onSelectVoiceName(voiceName, "नमस्ते, यह हिंदी इंडिया आवाज़ ${idx + 1} है।") },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(
+                                        text = "Voice ${idx + 1}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text("Voice Speed", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
-                            "Aarav" to "HI + EN",
-                            "Ananya" to "HI + EN",
-                            "Rohan" to "EN-IN",
-                            "Clara" to "EN-US",
-                        ).forEach { (preset, tag) ->
-                            val active = voicePreset == preset
+                            0.80f to "Slow 0.8x",
+                            0.90f to "Calm 0.9x",
+                            1.00f to "Normal 1.0x",
+                        ).forEach { (rate, label) ->
+                            val active = kotlin.math.abs(speechRate - rate) < 0.03f
                             Surface(
-                                onClick = { onChangeVoicePreset(preset) },
+                                onClick = {
+                                    onChangeSpeechRate(rate)
+                                    onTestVoice()
+                                },
                                 shape = OneCoreTokens.Radii.Pill,
                                 color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant,
                                 border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
-                                ) {
-                                    Text(
-                                        text = preset,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = tag,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                )
                             }
                         }
                     }
