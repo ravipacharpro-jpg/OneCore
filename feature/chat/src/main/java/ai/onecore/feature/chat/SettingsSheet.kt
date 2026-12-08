@@ -591,7 +591,7 @@ private fun WirelessAdbSection(
                         )
                     }
                 } else {
-                    ModuleStateBadge(info = adbInfo, onClick = onInstallAdb)
+                    ModuleStateBadge(info = adbInfo, onAction = onInstallAdb)
                 }
             }
         }
