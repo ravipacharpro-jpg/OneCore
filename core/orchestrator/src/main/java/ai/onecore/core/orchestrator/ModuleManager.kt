@@ -184,8 +184,11 @@ class ModuleManager(
                 if (tryBridgeInstall(mod, "/api/opencode/cli/install", "/api/opencode/cli/job")) {
                     setState(mod, ModuleInstallState.Installing)
                     delay(500)
-                    prefs.edit().putString("ver_${mod.id}", "opencode-cli").remove("upd_${mod.id}").apply()
-                    setState(mod, ModuleInstallState.Installed(version = "opencode-cli", updateVersion = null))
+                    val resolvedVer = mod.githubRepo?.let { fetchLatestReleaseTag(it)?.first }
+                        ?: prefs.getString("upd_${mod.id}", null)
+                        ?: "opencode-cli"
+                    prefs.edit().putString("ver_${mod.id}", resolvedVer).remove("upd_${mod.id}").apply()
+                    setState(mod, ModuleInstallState.Installed(version = resolvedVer, updateVersion = null))
                 } else {
                     setState(mod, ModuleInstallState.Failed("OpenCode install failed. Tap to retry."))
                 }
@@ -243,9 +246,13 @@ class ModuleManager(
                 val repo = mod.githubRepo ?: return@forEach
                 val currentVer = prefs.getString("ver_${mod.id}", null) ?: return@forEach
                 val latest = fetchLatestReleaseTag(repo)?.first ?: return@forEach
-                if (latest != currentVer) {
+                val sameVersion = latest.removePrefix("v").equals(currentVer.removePrefix("v"), ignoreCase = true)
+                if (!sameVersion) {
                     prefs.edit().putString("upd_${mod.id}", latest).apply()
                     setState(mod, ModuleInstallState.Installed(version = currentVer, updateVersion = latest))
+                } else {
+                    prefs.edit().remove("upd_${mod.id}").apply()
+                    setState(mod, ModuleInstallState.Installed(version = currentVer, updateVersion = null))
                 }
             }
         }

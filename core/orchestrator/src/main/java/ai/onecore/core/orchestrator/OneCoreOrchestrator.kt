@@ -26,6 +26,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
+    GEMINI_CLI("gemini", "Gemini CLI", "Google OAuth coding agent"),
 }
 
 enum class TaskStepState { RUNNING, COMPLETED, FAILED }
@@ -424,6 +425,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 append("- Issue Reporting Requirement: GitHub is currently NOT connected. If the user asks you to report a bug or issue on GitHub, clearly tell the user to connect GitHub first (in Settings -> GitHub or Token Vault). Do NOT claim an issue was filed.\n")
             }
             append("- Wireless ADB: $adbStatus\n")
+            append("- Phone & ADB Toolkit: When Wireless ADB is connected, you can directly inspect & control the phone in Build mode: `adb shell screencap -p /sdcard/Download/onecore_screen.png` (screen capture), `adb logcat -d -t 150` (crash/app logs), `adb shell pm list packages` / `adb install -r <apk>`, and `adb shell dumpsys activity top`. If ADB is not connected yet and a task needs device control, tell the user to pair once in Settings -> Wireless Debugging (ADB).\n")
             append("- MCP Servers: $mcpSummary\n")
             append("]")
         }
@@ -868,9 +870,137 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     }
 }
 
+class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
+    override val kind = AgentKind.GEMINI_CLI
+
+    override fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
+        reasoningLevel: String,
+        agentMode: String,
+        existingSessionId: String?,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = flow {
+        val b = bridge
+        if (b == null) {
+            emit(
+                OrchestratorEvent.Completed(
+                    ChatMessage(
+                        isUser = false,
+                        agent = kind,
+                        text = "Gemini CLI requires the local runtime bridge.",
+                    ),
+                ),
+            )
+            return@flow
+        }
+
+        val accMgr = GoogleCliAccountManager(b)
+        val geminiBin = accMgr.findGeminiBinary()
+        val activeEmail = accMgr.activeEmail()
+        if (geminiBin == null || activeEmail.isNullOrBlank()) {
+            val missingReason = if (geminiBin == null) {
+                "Gemini CLI is not set up yet."
+            } else {
+                "No Google account is signed in for Gemini CLI."
+            }
+            emit(
+                OrchestratorEvent.Completed(
+                    ChatMessage(
+                        isUser = false,
+                        agent = kind,
+                        text = "$missingReason Open **Settings -> Google Accounts (Gemini CLI)** and tap **Sign in with Google** (or switch to a saved account).",
+                    ),
+                ),
+            )
+            return@flow
+        }
+
+        val step = AgentStep(
+            title = "Gemini CLI ($activeEmail)",
+            detail = if (agentMode == "plan") "Plan mode (read-only)" else "Build mode (auto-approve tools)",
+            state = TaskStepState.RUNNING,
+        )
+        emit(OrchestratorEvent.StepUpdate(step))
+
+        val bash = File(b.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
+        val adbStatus = OneCoreAdbPairManager.status.value
+        val fullPrompt = buildString {
+            append("[OneCore Runtime: mode=$agentMode, workspace=${b.workspaceDir.absolutePath}, storage=/sdcard, adb=$adbStatus]\n")
+            append(prompt)
+        }
+        val escapedPrompt = fullPrompt.replace("'", "'\"'\"'")
+        val modeFlag = if (agentMode == "plan") "--approval-mode plan" else "-y"
+        val execPrefix = if (geminiBin.name.endsWith(".js")) {
+            "\"${File(b.prefixDir, "bin/node").absolutePath}\" \"${geminiBin.absolutePath}\""
+        } else {
+            "\"${geminiBin.absolutePath}\""
+        }
+        val cmd = "$execPrefix $modeFlag -p '$escapedPrompt'"
+
+        val outBuf = StringBuilder()
+        val runResult = runCatching {
+            val pb = ProcessBuilder(bash, "-lc", cmd).apply {
+                directory(b.workspaceDir)
+                redirectErrorStream(true)
+                environment().apply {
+                    put("HOME", b.homeDir.absolutePath)
+                    put("PREFIX", b.prefixDir.absolutePath)
+                    put("TMPDIR", File(b.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
+                    put("PATH", "${b.homeDir.absolutePath}/.npm-global/bin:${b.prefixDir.absolutePath}/bin:/system/bin")
+                }
+            }
+            val proc = pb.start()
+            proc.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    outBuf.appendLine(line)
+                    emit(OrchestratorEvent.ContentDelta(outBuf.toString()))
+                }
+            }
+            val exitCode = proc.waitFor()
+            if (exitCode != 0 && outBuf.isBlank()) {
+                error("gemini exited with code $exitCode")
+            }
+            outBuf.toString().trim()
+        }
+
+        runResult.fold(
+            onSuccess = { reply ->
+                val doneStep = step.copy(state = TaskStepState.COMPLETED)
+                emit(OrchestratorEvent.StepUpdate(doneStep))
+                emit(
+                    OrchestratorEvent.Completed(
+                        ChatMessage(
+                            isUser = false,
+                            agent = kind,
+                            text = reply.ifBlank { "(No output from Gemini CLI)" },
+                            steps = listOf(doneStep),
+                        ),
+                    ),
+                )
+            },
+            onFailure = { err ->
+                val failStep = step.copy(detail = err.message ?: "Gemini CLI error", state = TaskStepState.FAILED)
+                emit(OrchestratorEvent.StepUpdate(failStep))
+                emit(
+                    OrchestratorEvent.Completed(
+                        ChatMessage(
+                            isUser = false,
+                            agent = kind,
+                            text = "Gemini CLI error: ${err.message}",
+                            steps = listOf(failStep),
+                        ),
+                    ),
+                )
+            },
+        )
+    }
+}
+
 class OneCoreOrchestrator(
     private val bridge: BridgeProcessManager? = null,
-    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge)),
+    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge), GeminiCliAdapter(bridge)),
 ) {
     private val registry: Map<AgentKind, AgentAdapter> = adapters.associateBy { it.kind }
 

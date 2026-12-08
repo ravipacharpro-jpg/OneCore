@@ -10,6 +10,7 @@ import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
+import ai.onecore.core.orchestrator.GoogleCliAccountManager
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModelOption
@@ -253,10 +254,14 @@ fun OneCoreChatScreen(
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var settingsInitialCategory by remember { mutableStateOf<String?>(null) }
     var showSetupSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
     var showGitHubSignIn by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
+    val googleAccountManager = remember(bridge) { GoogleCliAccountManager(bridge) }
+    var googleAccounts by remember { mutableStateOf(googleAccountManager.listAccounts()) }
+    var googleLoginStatus by remember { mutableStateOf<String?>(null) }
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
@@ -321,7 +326,8 @@ fun OneCoreChatScreen(
         val dismissed = uiPrefs.getBoolean("setup_dismissed", false)
         val hasCore = moduleManager.isInstalled(ManagedModuleId.LINUX_ENV) && moduleManager.isInstalled(ManagedModuleId.OPENCODE)
         if (!dismissed && !hasCore) {
-            showSetupSheet = true
+            settingsInitialCategory = "modules"
+            showSettingsSheet = true
         }
     }
 
@@ -831,6 +837,7 @@ fun OneCoreChatScreen(
                                 selected = kind == activeAgent,
                                 onClick = {
                                     activeAgent = kind
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch { drawerState.close() }
                                 },
                             )
@@ -904,6 +911,7 @@ fun OneCoreChatScreen(
             topBar = {
                 OneCoreTopBar(
                     activeAgent = activeAgent,
+                    activeGoogleEmail = googleAccounts.firstOrNull { it.isActive }?.email,
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
                     agentMode = agentMode,
@@ -918,8 +926,12 @@ fun OneCoreChatScreen(
                         scope.launch { drawerState.open() }
                     },
                     onOpenModels = {
-                        showModelSheet = true
-                        loadModels()
+                        if (activeAgent == AgentKind.GEMINI_CLI) {
+                            showSettingsSheet = true
+                        } else {
+                            showModelSheet = true
+                            loadModels()
+                        }
                     },
                     onNewChat = {
                         startNewChat()
@@ -1337,7 +1349,58 @@ fun OneCoreChatScreen(
                     )
                 }
             },
-            onDismiss = { showSettingsSheet = false },
+            googleAccounts = googleAccounts,
+            googleLoginStatus = googleLoginStatus,
+            onGoogleSignIn = {
+                if (googleLoginStatus != null) return@SettingsSheet
+                googleLoginStatus = "Preparing Gemini CLI..."
+                scope.launch {
+                    val result = googleAccountManager.startGoogleOAuthLogin(
+                        onStatus = { st -> scope.launch { googleLoginStatus = st } },
+                        onAuthUrl = { url ->
+                            scope.launch {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            }
+                        },
+                    )
+                    googleLoginStatus = null
+                    googleAccounts = googleAccountManager.listAccounts()
+                    result.fold(
+                        onSuccess = { email ->
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            activeAgent = AgentKind.GEMINI_CLI
+                            android.widget.Toast.makeText(context, "Signed in as $email", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        onFailure = { err ->
+                            android.widget.Toast.makeText(context, "Google login failed: ${err.message}", android.widget.Toast.LENGTH_LONG).show()
+                        },
+                    )
+                }
+            },
+            onSwitchGoogleAccount = { email ->
+                if (googleAccountManager.switchAccount(email)) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    googleAccounts = googleAccountManager.listAccounts()
+                    activeAgent = AgentKind.GEMINI_CLI
+                    android.widget.Toast.makeText(context, "Switched to $email", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            },
+            onRemoveGoogleAccount = { email ->
+                googleAccountManager.removeAccount(email)
+                googleAccounts = googleAccountManager.listAccounts()
+            },
+            initialCategory = settingsInitialCategory,
+            onDismiss = {
+                if (settingsInitialCategory == "modules") {
+                    uiPrefs.edit().putBoolean("setup_dismissed", true).apply()
+                }
+                settingsInitialCategory = null
+                showSettingsSheet = false
+            },
         )
     }
 
@@ -1502,6 +1565,7 @@ fun OneCoreChatScreen(
 @Composable
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
+    activeGoogleEmail: String? = null,
     selectedModel: ModelOption?,
     reasoningLevel: String,
     agentMode: String,
@@ -1536,16 +1600,26 @@ private fun OneCoreTopBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = selectedModel?.displayName ?: "Big Pickle (Default)",
+                                text = if (activeAgent == AgentKind.GEMINI_CLI) {
+                                    "Gemini CLI"
+                                } else {
+                                    selectedModel?.displayName ?: "Big Pickle (Default)"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = "${activeAgent.displayName} · $reasoningLevel",
+                                text = if (activeAgent == AgentKind.GEMINI_CLI) {
+                                    activeGoogleEmail ?: "Sign in via Settings"
+                                } else {
+                                    "${activeAgent.displayName} · $reasoningLevel"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Icon(
