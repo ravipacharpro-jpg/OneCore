@@ -54,6 +54,7 @@ interface AgentAdapter {
         selectedModel: ModelOption?,
         reasoningLevel: String = "Auto",
         agentMode: String = "build",
+        existingSessionId: String? = null,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent>
 }
@@ -67,6 +68,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         selectedModel: ModelOption?,
         reasoningLevel: String,
         agentMode: String,
+        existingSessionId: String?,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
         if (bridge != null && isImageGenerationPrompt(prompt)) {
@@ -133,6 +135,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 selectedModel = selectedModel,
                 reasoningLevel = reasoningLevel,
                 agentMode = agentMode,
+                existingSessionId = existingSessionId,
                 onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
                 onStep = { emit(OrchestratorEvent.StepUpdate(it)) },
                 onDelta = { emit(OrchestratorEvent.ContentDelta(it)) },
@@ -280,6 +283,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         selectedModel: ModelOption?,
         reasoningLevel: String,
         agentMode: String,
+        existingSessionId: String? = null,
         onSession: suspend (String) -> Unit,
         onStep: suspend (AgentStep) -> Unit,
         onDelta: suspend (String) -> Unit,
@@ -293,16 +297,42 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             bridge.applyAuth(this)
             outputStream.use { it.write("{}".toByteArray()) }
         }
-        var createConn = openSession()
-        if (createConn.responseCode !in 200..299) {
-            Thread.sleep(1500)
-            createConn = openSession()
+        val sessionId = if (!existingSessionId.isNullOrBlank()) {
+            existingSessionId
+        } else {
+            var createConn = openSession()
+            if (createConn.responseCode !in 200..299) {
+                Thread.sleep(1500)
+                createConn = openSession()
+            }
+            if (createConn.responseCode !in 200..299) error("Could not start OpenCode session (HTTP ${createConn.responseCode})")
+            val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
+            val sid = (createJson.optJSONObject("data") ?: createJson).optString("id")
+            if (sid.isBlank()) error("OpenCode returned empty session ID")
+            sid
         }
-        if (createConn.responseCode !in 200..299) error("Could not start OpenCode session (HTTP ${createConn.responseCode})")
-        val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
-        val sessionId = (createJson.optJSONObject("data") ?: createJson).optString("id")
-        if (sessionId.isBlank()) error("OpenCode returned empty session ID")
         onSession(sessionId)
+
+        val priorMsgIds = HashSet<String>()
+        if (!existingSessionId.isNullOrBlank()) {
+            runCatching {
+                val snapConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=30&order=desc").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3000
+                    readTimeout = 5000
+                    bridge.applyAuth(this)
+                }
+                if (snapConn.responseCode in 200..299) {
+                    val snapArr = JSONObject(snapConn.inputStream.bufferedReader().use { it.readText() }).optJSONArray("data")
+                    if (snapArr != null) {
+                        for (k in 0 until snapArr.length()) {
+                            val mid = snapArr.optJSONObject(k)?.optString("id").orEmpty()
+                            if (mid.isNotBlank()) priorMsgIds.add(mid)
+                        }
+                    }
+                }
+            }
+        }
 
         if (selectedModel != null) {
             val modelConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/model").openConnection() as HttpURLConnection).apply {
@@ -409,6 +439,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     lastRetryErr = it
                 }
                 val msgId = msg.optString("id").ifBlank { "msg_$i" }
+                if (msgId in priorMsgIds) continue
                 val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
@@ -512,9 +543,10 @@ class OneCoreOrchestrator(
         selectedModel: ModelOption? = null,
         reasoningLevel: String = "Auto",
         agentMode: String = "build",
+        existingSessionId: String? = null,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
-        return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, agentMode, tokenProvider)
+        return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, agentMode, existingSessionId, tokenProvider)
     }
 }

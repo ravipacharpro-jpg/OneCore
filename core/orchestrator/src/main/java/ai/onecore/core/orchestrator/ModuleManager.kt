@@ -74,6 +74,50 @@ class ModuleManager(
                     }
                 }
             }
+            val pkgShim = """
+                |#!${usr.absolutePath}/bin/bash
+                |set -e
+                |PREFIX="${usr.absolutePath}"
+                |export LD_LIBRARY_PATH="${'$'}PREFIX/lib"
+                |export PATH="${'$'}PREFIX/bin:/system/bin"
+                |export TMPDIR="${'$'}PREFIX/tmp"
+                |export SSL_CERT_FILE="${'$'}PREFIX/etc/tls/cert.pem"
+                |mkdir -p "${'$'}TMPDIR"
+                |CMD="${'$'}1"
+                |if [ "${'$'}CMD" = "update" ]; then
+                |  curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o "${'$'}TMPDIR/Packages.idx"
+                |  echo "Package index updated."
+                |  exit 0
+                |fi
+                |if [ "${'$'}CMD" = "install" ] || [ "${'$'}CMD" = "in" ]; then
+                |  shift
+                |  [ -s "${'$'}TMPDIR/Packages.idx" ] || curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o "${'$'}TMPDIR/Packages.idx"
+                |  for P in "${'$'}@"; do
+                |    [ "${'$'}P" = "-y" ] && continue
+                |    REL=$(awk -v pkg="${'$'}P" 'BEGIN{RS="\n\n"} $0 ~ ("Package: " pkg "\n"){for(i=1;i<=NF;i++){if($i=="Filename:"){print $(i+1); exit}}}' "${'$'}TMPDIR/Packages.idx")
+                |    if [ -n "${'$'}REL" ]; then
+                |      echo "Installing ${'$'}P..."
+                |      curl -fsSL "https://packages.termux.dev/apt/termux-main/${'$'}REL" -o "${'$'}TMPDIR/${'$'}P.deb"
+                |      rm -rf "${'$'}TMPDIR/unp_${'$'}P" && mkdir -p "${'$'}TMPDIR/unp_${'$'}P"
+                |      "${'$'}PREFIX/bin/dpkg-deb" -x "${'$'}TMPDIR/${'$'}P.deb" "${'$'}TMPDIR/unp_${'$'}P"
+                |      if [ -d "${'$'}TMPDIR/unp_${'$'}P/data/data/com.termux/files/usr" ]; then
+                |        cp -af "${'$'}TMPDIR/unp_${'$'}P/data/data/com.termux/files/usr/." "${'$'}PREFIX/"
+                |      fi
+                |      rm -rf "${'$'}TMPDIR/${'$'}P.deb" "${'$'}TMPDIR/unp_${'$'}P"
+                |    else
+                |      echo "Package not found: ${'$'}P"
+                |    fi
+                |  done
+                |  exit 0
+                |fi
+                |echo "Usage: onecore-pkg update | install <pkg>..."
+            """.trimMargin()
+            val pkgFile = File(usr, "bin/onecore-pkg")
+            pkgFile.writeText(pkgShim)
+            pkgFile.setExecutable(true, false)
+            val pkgAlias = File(usr, "bin/pkg")
+            pkgAlias.writeText(pkgShim)
+            pkgAlias.setExecutable(true, false)
         }
     }
 

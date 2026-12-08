@@ -158,9 +158,17 @@ object OneCoreAdbPairManager {
     }
 
     private fun runAdb(adbBin: File, homeDir: File, vararg args: String): String {
+        val usrDir = adbBin.parentFile?.parentFile ?: File(homeDir.parentFile, "onecore-usr")
+        val tmpDir = File(usrDir, "tmp").apply { mkdirs() }
         return runCatching {
             val pb = ProcessBuilder(listOf(adbBin.absolutePath) + args)
-            pb.environment()["HOME"] = homeDir.absolutePath
+            pb.environment().apply {
+                put("HOME", homeDir.absolutePath)
+                put("PREFIX", usrDir.absolutePath)
+                put("TMPDIR", tmpDir.absolutePath)
+                put("PATH", "${usrDir.absolutePath}/bin:/system/bin")
+                put("LD_LIBRARY_PATH", "${usrDir.absolutePath}/lib")
+            }
             pb.redirectErrorStream(true)
             val p = pb.start()
             val out = p.inputStream.bufferedReader().readText().trim()

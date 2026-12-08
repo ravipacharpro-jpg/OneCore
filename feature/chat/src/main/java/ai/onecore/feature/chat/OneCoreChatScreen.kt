@@ -240,6 +240,7 @@ fun OneCoreChatScreen(
     var imageGenProgress by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var activeRunJob by remember { mutableStateOf<Job?>(null) }
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
+    var chatRemoteSessionId by remember { mutableStateOf<String?>(null) }
     var editingIndex by remember { mutableStateOf<Int?>(null) }
     val attachedFiles = remember { mutableStateListOf<AttachedUpload>() }
     val queuedPrompts = remember { mutableStateListOf<Triple<String, String, String?>>() }
@@ -571,6 +572,7 @@ fun OneCoreChatScreen(
         activeRunJob?.cancel()
         activeRunJob = null
         activeRemoteSessionId = null
+        chatRemoteSessionId = null
         isRunning = false
         streamingText = ""
         editingIndex = null
@@ -645,9 +647,12 @@ fun OneCoreChatScreen(
                 } else {
                     promptToAgent
                 }
-                orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode) { vault.getToken(it) }.collect { event ->
+                orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId) { vault.getToken(it) }.collect { event ->
                     when (event) {
-                        is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
+                        is OrchestratorEvent.SessionStarted -> {
+                            activeRemoteSessionId = event.sessionId
+                            chatRemoteSessionId = event.sessionId
+                        }
                         is OrchestratorEvent.StepUpdate -> {
                             val idx = liveSteps.indexOfFirst { it.id == event.step.id }
                             if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
