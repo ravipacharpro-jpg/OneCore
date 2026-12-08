@@ -172,7 +172,7 @@ fun OneCoreChatScreen(
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
-    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Natural") ?: "Natural") }
+    var voicePreset by remember { mutableStateOf(uiPrefs.getString("voice_preset", "Aria") ?: "Aria") }
 
     LaunchedEffect(Unit) {
         val savedId = uiPrefs.getString("sel_model_id", null)
@@ -255,22 +255,38 @@ fun OneCoreChatScreen(
             .trim()
         if (clean.isBlank()) return
         speakingMessageId = messageId
+        val localVoices = runCatching {
+            val lang = java.util.Locale.getDefault().language
+            tts.voices
+                ?.filter { !it.isNetworkConnectionRequired && (it.locale.language == lang || it.locale.language == "en") }
+                ?.sortedBy { it.name }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+
+        fun pickVoice(index: Int): android.speech.tts.Voice? =
+            if (localVoices.isNotEmpty()) localVoices[index % localVoices.size] else null
+
         when (voicePreset) {
-            "Crisp" -> {
+            "Leo" -> {
+                pickVoice(1)?.let { runCatching { tts.voice = it } }
+                tts.setSpeechRate(0.96f)
+                tts.setPitch(0.76f)
+            }
+            "Nova" -> {
+                pickVoice(2)?.let { runCatching { tts.voice = it } }
+                tts.setSpeechRate(1.08f)
+                tts.setPitch(1.14f)
+            }
+            "Kai" -> {
+                pickVoice(3)?.let { runCatching { tts.voice = it } }
                 tts.setSpeechRate(1.06f)
-                tts.setPitch(1.12f)
-            }
-            "Warm" -> {
-                tts.setSpeechRate(0.94f)
-                tts.setPitch(0.88f)
-            }
-            "Fast" -> {
-                tts.setSpeechRate(1.25f)
-                tts.setPitch(1.0f)
+                tts.setPitch(0.84f)
             }
             else -> {
+                // Aria (Female / Warm)
+                pickVoice(0)?.let { runCatching { tts.voice = it } }
                 tts.setSpeechRate(1.0f)
-                tts.setPitch(1.0f)
+                tts.setPitch(1.18f)
             }
         }
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
@@ -1411,7 +1427,12 @@ private fun SettingsSheet(
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("Natural", "Crisp", "Warm", "Fast").forEach { preset ->
+                listOf(
+                    "Aria" to "Female",
+                    "Leo" to "Male",
+                    "Nova" to "Bright",
+                    "Kai" to "Deep",
+                ).forEach { (preset, tag) ->
                     val active = voicePreset == preset
                     Surface(
                         onClick = { onChangeVoicePreset(preset) },
@@ -1420,13 +1441,22 @@ private fun SettingsSheet(
                         border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text(
-                            text = preset,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                        ) {
+                            Text(
+                                text = preset,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = tag,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
