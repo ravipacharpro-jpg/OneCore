@@ -1,7 +1,10 @@
 package ai.onecore.core.orchestrator
 
 import ai.onecore.core.vault.CapabilityManifest
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -15,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -393,14 +397,16 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val activePromptConn = AtomicReference<HttpURLConnection?>(null)
         val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
         coroutineScope {
-            val sseJob = launch(Dispatchers.IO) {
+            val sseJob = ioScope.launch {
                 try {
                     runCatching {
                         val sseConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/event").openConnection() as HttpURLConnection).apply {
                             requestMethod = "GET"
                             connectTimeout = 5000
-                            readTimeout = 0
+                            readTimeout = 3000
                             setRequestProperty("Accept", "text/event-stream")
                             bridge.applyAuth(this)
                         }
@@ -408,7 +414,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         if (sseConn.responseCode !in 200..299) return@runCatching
                         sseConn.inputStream.bufferedReader().use { reader ->
                             while (isActive) {
-                                val line = reader.readLine() ?: break
+                                val line = try {
+                                    reader.readLine()
+                                } catch (_: SocketTimeoutException) {
+                                    if (isActive) continue else break
+                                } ?: break
                             if (!line.startsWith("data:")) continue
                             val payload = line.removePrefix("data:").trim()
                             if (payload.isEmpty() || payload == "[DONE]") continue
@@ -473,7 +483,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     activeSseConn.getAndSet(null)?.disconnect()
                 }
             }
-            val postJob = launch(Dispatchers.IO) {
+            val postJob = ioScope.launch {
+                try {
                 val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
                 val safePrompt = if (agentMode == "plan") {
                     "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]\n\n$trimmedPrompt"
@@ -494,7 +505,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
                             requestMethod = "POST"
                             connectTimeout = 5000
-                            readTimeout = 0
+                            readTimeout = 180000
                             doOutput = true
                             setRequestProperty("Content-Type", "application/json")
                             bridge.applyAuth(this)
@@ -517,6 +528,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     sseIdle.set(true)
                 }
                 wakeChannel.trySend(Unit)
+                } finally {
+                    activePromptConn.getAndSet(null)?.disconnect()
+                }
             }
             try {
                 while (silentPolls < 3600) {
@@ -716,6 +730,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 activeSseConn.getAndSet(null)?.disconnect()
                 postJob.cancel()
                 sseJob.cancel()
+                ioScope.cancel()
             }
         }
     }
