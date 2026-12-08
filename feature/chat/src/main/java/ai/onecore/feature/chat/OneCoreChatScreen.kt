@@ -617,7 +617,6 @@ fun OneCoreChatScreen(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (isRunning && !alreadyAddedToChat) {
             messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
-            messages.add(ChatMessage(isUser = false, agent = activeAgent, text = "Got it — I've noted that and will handle it right after the current step."))
             queuedPrompts.add(Triple(promptToAgent, displayPrompt, userImagePath))
             val sid = currentSessionId
             scope.launch { resolvedHistoryRepo.saveSession(sid, activeAgent, messages.toList()) }

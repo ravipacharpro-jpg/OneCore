@@ -82,7 +82,7 @@ object OneCoreAdbPairManager {
                             @Suppress("DEPRECATION")
                             (serviceInfo.host as? java.net.Inet4Address)?.hostAddress
                         }
-                        val host = ipv4 ?: "127.0.0.1"
+                        val host = ipv4 ?: getLocalWifiIpv4() ?: "127.0.0.1"
                         if (serviceInfo.port > 0) onFound(host, serviceInfo.port)
                     }
                 })
@@ -151,14 +151,33 @@ object OneCoreAdbPairManager {
         }
         val homeDir = File(context.filesDir, "onecore-home")
         val pairPort = target.substringAfterLast(":")
-        val pairTarget = "127.0.0.1:$pairPort"
+        val wifiIp = getLocalWifiIpv4()
+        val pairCandidates = listOfNotNull(
+            target.substringBeforeLast(":").takeIf { it.isNotBlank() && !it.contains(":") }?.let { "$it:$pairPort" },
+            wifiIp?.let { "$it:$pairPort" },
+            "127.0.0.1:$pairPort",
+        ).distinct()
+
         runAdb(adbBin, homeDir, "start-server")
-        val pairOut = runAdb(adbBin, homeDir, "pair", pairTarget, cleanCode)
+        var pairOut = ""
+        for (candidate in pairCandidates) {
+            pairOut = runAdb(adbBin, homeDir, "pair", candidate, cleanCode)
+            if (pairOut.contains("Successfully paired", ignoreCase = true)) break
+        }
         val connectTarget = _discoveredConnectTarget.value
         val finalMsg = if (!connectTarget.isNullOrBlank()) {
             val connectPort = connectTarget.substringAfterLast(":")
             Thread.sleep(500)
-            val connOut = runAdb(adbBin, homeDir, "connect", "127.0.0.1:$connectPort")
+            val connectCandidates = listOfNotNull(
+                connectTarget.substringBeforeLast(":").takeIf { it.isNotBlank() && !it.contains(":") }?.let { "$it:$connectPort" },
+                wifiIp?.let { "$it:$connectPort" },
+                "127.0.0.1:$connectPort",
+            ).distinct()
+            var connOut = ""
+            for (c in connectCandidates) {
+                connOut = runAdb(adbBin, homeDir, "connect", c)
+                if (connOut.contains("connected to", ignoreCase = true)) break
+            }
             "$pairOut\n$connOut".trim()
         } else {
             pairOut
@@ -167,6 +186,15 @@ object OneCoreAdbPairManager {
         showPairingNotification(context, finalMsg.take(120))
         return finalMsg
     }
+
+    private fun getLocalWifiIpv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces()?.toList()
+            ?.filter { it.isUp && !it.isLoopback }
+            ?.sortedByDescending { it.name.startsWith("wlan") }
+            ?.flatMap { it.inetAddresses.toList() }
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+            ?.hostAddress
+    }.getOrNull()
 
     private fun runAdb(adbBin: File, homeDir: File, vararg args: String): String {
         val usrDir = adbBin.parentFile?.parentFile ?: File(homeDir.parentFile, "onecore-usr")

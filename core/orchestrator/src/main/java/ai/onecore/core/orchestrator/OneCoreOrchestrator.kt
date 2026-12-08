@@ -448,9 +448,11 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 if (directErr != null) {
                     lastRetryErr = directErr
                 }
-                val msgId = msg.optString("id").ifBlank { "msg_$i" }
+                val msgId = msg.optString("id").ifBlank { msg.optJSONObject("info")?.optString("id").orEmpty() }.ifBlank { "msg_$i" }
                 if (msgId in priorMsgIds) continue
-                val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
+                val completedAt = (msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
+                    .takeIf { it > 0L }
+                    ?: (msg.optJSONObject("info")?.optJSONObject("time")?.optLong("completed", 0L) ?: 0L)
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
                 for (j in 0 until parts.length()) {
@@ -504,7 +506,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     stablePolls++
                 }
                 val finishedCleanly = (sessionIdle && (latestText.isNotBlank() || allToolSteps.isNotEmpty())) ||
-                    (latestCompletedAt > 0L && !anyRunningTool && latestText.isNotBlank() && stablePolls >= 8)
+                    (latestCompletedAt > 0L && !anyRunningTool && latestText.isNotBlank() && stablePolls >= 5) ||
+                    (!anyRunningTool && latestText.isNotBlank() && stablePolls >= 12)
                 if (finishedCleanly) {
                     val resolvedText = latestText.ifBlank { "Task completed." }
                     return@runCatching LocalOpenCodeOutcome(
