@@ -106,11 +106,15 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
             val nodeBin = File(bridge.prefixDir, "bin/node")
             val npmBin = File(bridge.prefixDir, "bin/npm")
             val npmCliJs = File(bridge.prefixDir, "lib/node_modules/npm/bin/npm-cli.js")
-            if (!nodeBin.exists() || (!npmBin.exists() && !npmCliJs.exists())) {
-                onStatus("Installing Node.js & npm runtime...")
+            if (!nodeBin.exists()) {
+                onStatus("Installing Node.js runtime...")
                 TermuxPkgInstaller.installPackage(bridge, "nodejs-lts", onStatus)
                     .recoverCatching { TermuxPkgInstaller.installPackage(bridge, "nodejs", onStatus).getOrThrow() }
                     .getOrThrow()
+            }
+            if (!npmBin.exists() && !npmCliJs.exists()) {
+                onStatus("Installing npm package manager...")
+                TermuxPkgInstaller.installPackage(bridge, "npm", onStatus).getOrThrow()
             }
             if (!nodeBin.exists()) error("node binary missing after install")
             val npmCmd = when {
