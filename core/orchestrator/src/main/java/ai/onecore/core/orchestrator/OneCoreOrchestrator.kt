@@ -156,15 +156,32 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             localRes.fold(
                 onSuccess = { outcome ->
                     // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
-                    val resolvedImage = extractGeneratedImagePath(outcome.text, bridge)
-                    val resolvedFiles = extractGeneratedFilePaths(outcome.text, bridge)
-                    val tokenReqMatch = Regex("""\[NEEDS_TOKEN:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(outcome.text)
+                    var finalText = outcome.text
+                    val resolvedImage = extractGeneratedImagePath(finalText, bridge)
+                    val resolvedFiles = extractGeneratedFilePaths(finalText, bridge)
+                    val tokenReqMatch = Regex("""\[NEEDS_TOKEN:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(finalText)
                     if (tokenReqMatch != null) {
                         val prov = tokenReqMatch.groupValues[1].trim()
                         val reason = tokenReqMatch.groupValues[2].trim()
                         emit(OrchestratorEvent.NeedsToken(prov, reason))
                     }
-                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
+                    val issueMatch = Regex("""\[REPORT_GITHUB_ISSUE:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(finalText)
+                    val ghTok = tokenProvider("github")
+                    if (issueMatch != null) {
+                        val issueTitle = issueMatch.groupValues[1].trim()
+                        val issueBody = issueMatch.groupValues[2].trim()
+                        if (!ghTok.isNullOrBlank()) {
+                            val issueUrl = postGitHubIssue(ghTok, issueTitle, issueBody)
+                            if (!issueUrl.isNullOrBlank()) {
+                                finalText = finalText.replace(issueMatch.value, "").trimEnd() +
+                                    "\n\nReported on GitHub: [$issueTitle]($issueUrl)"
+                            }
+                        } else {
+                            finalText = finalText.replace(issueMatch.value, "").trimEnd() +
+                                "\n\nNote: GitHub is not connected yet — please connect GitHub in Settings first so I can submit this issue."
+                        }
+                    }
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = finalText, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
                 },
                 onFailure = { err ->
                     val failStep = AgentStep(title = "OpenCode Error", detail = err.message ?: "OpenCode error", state = TaskStepState.FAILED)
@@ -315,6 +332,24 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
     }
 
+    private fun postGitHubIssue(token: String, title: String, body: String): String? = runCatching {
+        val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/OneCore/issues").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 10000
+            doOutput = true
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("User-Agent", "OneCore-Android")
+        }
+        val payload = JSONObject().put("title", title).put("body", body)
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode !in 200..299) return@runCatching null
+        val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+        resp.optString("html_url").takeIf { it.isNotBlank() }
+    }.getOrNull()
+
     private fun buildLiveRuntimeContext(
         bridge: BridgeProcessManager,
         manifest: CapabilityManifest,
@@ -361,9 +396,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             if (missingTools.isNotEmpty()) {
                 append("- Ready to auto-install via `pkg install <name>`: ${missingTools.joinToString(", ")}\n")
             }
-            append("- Self-Setup Capability: You have full shell + pkg + curl + git access inside OneCore. NEVER tell the user an MCP or tool is 'blocked' or impossible — if a dependency isn't installed yet, tell them you have full access and can set it up right away (in Build mode).\n")
+            append("- Self-Setup & Debugging: You have full shell + pkg + curl + git + adb access inside OneCore. NEVER tell the user an MCP or debugging task is 'blocked' or 'cannot be done' without investigating — in Build mode, inspect logs/errors, run diagnostic commands, isolate the root cause, and fix + verify; if a dependency isn't installed yet, offer to install it right away. In Plan mode, still analyze the files/logs thoroughly and remind the user to switch from Plan to Execute/Build mode (top-right pill) to run fixes.\n")
             append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
             append("- Token Request Protocol: If you need any missing API key or hosting token (e.g. Render, Vercel, Cloudflare, Telegram, Railway, etc.), include `[NEEDS_TOKEN: <provider> | <reason>]` in your reply and the app will immediately open a secure in-chat Token Input Sheet for the user.\n")
+            if (githubConnected) {
+                append("- Issue Self-Reporting: If the user asks you to report a bug/issue, OR if you hit a genuine app/runtime/sandbox bug you cannot resolve yourself, tell the user briefly that you are reporting it, and include `[REPORT_GITHUB_ISSUE: <short title> | <technical details>]` in your reply — OneCore will automatically create the GitHub Issue on ravipacharpro-jpg/OneCore.\n")
+            } else {
+                append("- Issue Reporting Requirement: GitHub is currently NOT connected. If the user asks you to report a bug or issue on GitHub, clearly tell the user to connect GitHub first (in Settings -> GitHub or Token Vault). Do NOT claim an issue was filed.\n")
+            }
             append("- Wireless ADB: $adbStatus\n")
             append("- MCP Servers: $mcpSummary\n")
             append("]")

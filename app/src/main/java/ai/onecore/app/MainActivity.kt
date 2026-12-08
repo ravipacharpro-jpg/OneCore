@@ -35,21 +35,17 @@ class MainActivity : ComponentActivity() {
             val moduleManager = remember { ModuleManager(applicationContext, bridge) }
             val historyRepo = remember { ChatHistoryRepository(applicationContext) }
             val uiPrefs = remember { getSharedPreferences("onecore_ui", Context.MODE_PRIVATE) }
-            var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "dark") ?: "dark") }
+            var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "default") ?: "default") }
             DisposableEffect(uiPrefs) {
                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
                     if (key == "theme_mode") {
-                        themeMode = sp.getString("theme_mode", "dark") ?: "dark"
+                        themeMode = sp.getString("theme_mode", "default") ?: "default"
                     }
                 }
                 uiPrefs.registerOnSharedPreferenceChangeListener(listener)
                 onDispose { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
             }
-            val isDark = when (themeMode) {
-                "light" -> false
-                "system" -> isSystemInDarkTheme()
-                else -> true
-            }
+            val isDark = themeMode != "light"
             LaunchedEffect(Unit) {
                 bridge.ensureStarted()
                 OneCoreAgentService.start(applicationContext, "OpenCode Workspace active")
@@ -69,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 }
                 onDispose { runCatching { unregisterReceiver(exitReceiver) } }
             }
-            OneCoreTheme(darkTheme = isDark) {
+            OneCoreTheme(darkTheme = isDark, themeMode = themeMode) {
                 OneCoreChatScreen(
                     vault = vault,
                     bridge = bridge,

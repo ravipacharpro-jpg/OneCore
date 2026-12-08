@@ -260,7 +260,7 @@ fun OneCoreChatScreen(
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
-    var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "dark") ?: "dark") }
+    var themeMode by remember { mutableStateOf(uiPrefs.getString("theme_mode", "default") ?: "default") }
     var selectedVoiceName by remember { mutableStateOf(uiPrefs.getString("tts_voice_name", "") ?: "") }
     var speechRate by remember { mutableFloatStateOf(uiPrefs.getFloat("tts_speech_rate", 0.90f)) }
     var voiceAutoSend by remember { mutableStateOf(uiPrefs.getBoolean("voice_auto_send", false)) }

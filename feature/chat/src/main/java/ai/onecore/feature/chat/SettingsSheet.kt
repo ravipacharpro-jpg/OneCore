@@ -83,7 +83,7 @@ fun SettingsSheet(
     manifest: CapabilityManifest,
     moduleInfos: List<ManagedModuleInfo>,
     chatFontScale: Float,
-    themeMode: String = "dark",
+    themeMode: String = "default",
     enInVoices: List<String>,
     hiInVoices: List<String>,
     selectedVoiceName: String,
@@ -227,14 +227,18 @@ fun SettingsSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Theme", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Text(
-                                    text = if (themeMode == "light") "Light" else "Dark",
+                                    text = when (themeMode) {
+                                        "dark" -> "Complete Dark"
+                                        "light" -> "Light"
+                                        else -> "Default"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
-                                    val active = themeMode != "light" && mode == "dark" || themeMode == mode
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf("default" to "Default", "dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
+                                    val active = (themeMode !in listOf("dark", "light") && mode == "default") || themeMode == mode
                                     Surface(
                                         onClick = { onChangeThemeMode(mode) },
                                         shape = OneCoreTokens.Radii.Pill,
@@ -246,7 +250,7 @@ fun SettingsSheet(
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
                                             color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                         )
                                     }
                                 }
@@ -433,8 +437,8 @@ fun SettingsSheet(
                 "voice" -> {
                     Text("Appearance Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
-                            val active = (themeMode != "light" && mode == "dark") || themeMode == mode
+                        listOf("default" to "Default", "dark" to "Dark", "light" to "Light").forEach { (mode, label) ->
+                            val active = (themeMode !in listOf("dark", "light") && mode == "default") || themeMode == mode
                             Surface(
                                 onClick = { onChangeThemeMode(mode) },
                                 shape = OneCoreTokens.Radii.Pill,

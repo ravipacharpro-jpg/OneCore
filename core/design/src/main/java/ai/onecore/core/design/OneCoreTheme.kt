@@ -64,6 +64,21 @@ private val OneCoreDarkColors = darkColorScheme(
     error = OneCoreTokens.Colors.Danger,
 )
 
+private val OneCorePitchDarkColors = darkColorScheme(
+    primary = OneCoreTokens.Colors.Mint,
+    onPrimary = Color(0xFF0B1F14),
+    secondary = OneCoreTokens.Colors.Charcoal,
+    onSecondary = Color.White,
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F7FA),
+    surface = Color(0xFF07080A),
+    onSurface = Color(0xFFF5F7FA),
+    surfaceVariant = Color(0xFF101318),
+    onSurfaceVariant = OneCoreTokens.Colors.TextMutedDark,
+    outlineVariant = OneCoreTokens.Colors.HairlineDark,
+    error = OneCoreTokens.Colors.Danger,
+)
+
 private val OneCoreLightColors = lightColorScheme(
     primary = OneCoreTokens.Colors.Charcoal,
     onPrimary = Color.White,
@@ -82,10 +97,16 @@ private val OneCoreLightColors = lightColorScheme(
 @Composable
 fun OneCoreTheme(
     darkTheme: Boolean = true,
+    themeMode: String = "default",
     content: @Composable () -> Unit,
 ) {
+    val scheme = when (themeMode) {
+        "light" -> OneCoreLightColors
+        "dark" -> OneCorePitchDarkColors
+        else -> if (darkTheme) OneCoreDarkColors else OneCoreLightColors
+    }
     MaterialTheme(
-        colorScheme = if (darkTheme) OneCoreDarkColors else OneCoreLightColors,
+        colorScheme = scheme,
         content = content,
     )
 }
