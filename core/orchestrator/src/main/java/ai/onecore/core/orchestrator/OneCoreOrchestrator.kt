@@ -363,7 +363,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     setRequestProperty("Content-Type", "application/json")
                     bridge.applyAuth(this)
                 }
-                val safePrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
+                val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
+                val safePrompt = if (agentMode == "plan") {
+                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files or run mutating commands.]\n\n$trimmedPrompt"
+                } else {
+                    trimmedPrompt
+                }
                 val body = JSONObject().put("text", safePrompt).apply {
                     put("agent", agentMode)
                     if (reasoningLevel != "Auto") {
@@ -493,11 +498,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 } else {
                     stablePolls++
                 }
-                val finishedCleanly = (sessionIdle && !anyRunningTool) ||
-                    (latestCompletedAt > 0L && !anyRunningTool && stablePolls >= 8)
+                val finishedCleanly = (sessionIdle && (latestText.isNotBlank() || allToolSteps.isNotEmpty())) ||
+                    (latestCompletedAt > 0L && !anyRunningTool && latestText.isNotBlank() && stablePolls >= 8)
                 if (finishedCleanly) {
+                    val resolvedText = latestText.ifBlank { "Task completed." }
                     return@runCatching LocalOpenCodeOutcome(
-                        text = latestText,
+                        text = resolvedText,
                         toolSteps = allToolSteps,
                     )
                 }

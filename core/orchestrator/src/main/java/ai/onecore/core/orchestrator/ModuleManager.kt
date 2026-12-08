@@ -94,7 +94,7 @@ class ModuleManager(
                 |  [ -s "${'$'}TMPDIR/Packages.idx" ] || curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" -o "${'$'}TMPDIR/Packages.idx"
                 |  for P in "${'$'}@"; do
                 |    [ "${'$'}P" = "-y" ] && continue
-                |    REL=$(awk -v pkg="${'$'}P" 'BEGIN{RS="\n\n"} $0 ~ ("Package: " pkg "\n"){for(i=1;i<=NF;i++){if($i=="Filename:"){print $(i+1); exit}}}' "${'$'}TMPDIR/Packages.idx")
+                |    REL=$(awk -v pkg="${'$'}P" 'BEGIN{RS="\n\n"} ${'$'}0 ~ ("Package: " pkg "\n"){for(i=1;i<=NF;i++){if(${'$'}i=="Filename:"){print ${'$'}(i+1); exit}}}' "${'$'}TMPDIR/Packages.idx")
                 |    if [ -n "${'$'}REL" ]; then
                 |      echo "Installing ${'$'}P..."
                 |      curl -fsSL "https://packages.termux.dev/apt/termux-main/${'$'}REL" -o "${'$'}TMPDIR/${'$'}P.deb"

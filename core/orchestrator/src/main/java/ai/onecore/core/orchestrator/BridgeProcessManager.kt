@@ -151,6 +151,8 @@ class BridgeProcessManager(private val context: Context) {
             put("SHELL", "${prefixDir.absolutePath}/bin/bash")
             put("TMPDIR", context.cacheDir.absolutePath)
             put("DEBIAN_FRONTEND", "noninteractive")
+            put("GIT_TERMINAL_PROMPT", "0")
+            put("PIP_NO_INPUT", "1")
             put("APT_CONFIG", "${prefixDir.absolutePath}/etc/apt/apt.conf")
             put("GLIBC_DIR", glibcDir.absolutePath)
             put("LD_LIBRARY_PATH", "${prefixDir.absolutePath}/lib")
