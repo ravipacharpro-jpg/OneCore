@@ -5,6 +5,7 @@ import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
+import ai.onecore.core.orchestrator.OneCoreAdbPairManager
 import ai.onecore.core.vault.CapabilityManifest
 import android.content.Intent
 import android.provider.Settings
@@ -50,6 +51,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -459,11 +461,16 @@ private fun SettingsGroupRow(
 private fun WirelessAdbSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var ipPort by remember { mutableStateOf("") }
     var pairCode by remember { mutableStateOf("") }
-    var adbStatus by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val adbBin = remember { File(context.filesDir, "onecore-usr/bin/adb") }
+    val bashBin = remember { File(context.filesDir, "onecore-usr/bin/bash") }
+    val usrDir = remember { File(context.filesDir, "onecore-usr") }
+    val homeDir = remember { File(context.filesDir, "onecore-home") }
+    var adbInstalled by remember { mutableStateOf(adbBin.exists()) }
+    var installNote by remember { mutableStateOf<String?>(null) }
+    val pairStatus by OneCoreAdbPairManager.status.collectAsState()
+    val pairTarget by OneCoreAdbPairManager.discoveredPairingTarget.collectAsState()
 
     Surface(
         shape = OneCoreTokens.Radii.Card,
@@ -471,94 +478,105 @@ private fun WirelessAdbSection() {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Pair or Connect Wireless ADB", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text("Notification Wireless ADB Pairing", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text(
-                text = if (adbBin.exists()) {
-                    "Open Android Developer Options -> Wireless debugging, then enter IP:Port (and Pairing Code for first-time pair)."
+                text = if (adbInstalled) {
+                    "No IP or port typing needed. Tap Start Pairing Notification, open Wireless Debugging -> Pair device with pairing code, and enter the 6-digit code right in the notification."
                 } else {
-                    "adb binary not installed in LINUX_ENV yet. Ask OpenCode to run: apt update && apt install -y android-tools"
+                    "ADB tools are not installed in LINUX_ENV yet. Tap Install ADB Tools below (~15 MB)."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            OutlinedButton(
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                },
-                shape = OneCoreTokens.Radii.Pill,
-            ) {
-                Text("Open Developer Options")
-            }
-            OutlinedTextField(
-                value = ipPort,
-                onValueChange = { ipPort = it },
-                label = { Text("IP:Port (e.g. 127.0.0.1:41235)") },
-                singleLine = true,
-                shape = OneCoreTokens.Radii.Input,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = pairCode,
-                onValueChange = { pairCode = it },
-                label = { Text("Pairing Code (optional, for Pair only)") },
-                singleLine = true,
-                shape = OneCoreTokens.Radii.Input,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            if (adbStatus != null) {
-                Text(adbStatus.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    enabled = !busy && adbBin.exists() && ipPort.isNotBlank() && pairCode.isNotBlank(),
-                    onClick = {
-                        busy = true
-                        scope.launch {
-                            adbStatus = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val pb = ProcessBuilder(adbBin.absolutePath, "pair", ipPort.trim(), pairCode.trim())
-                                    pb.environment()["HOME"] = File(context.filesDir, "onecore-home").absolutePath
-                                    pb.redirectErrorStream(true)
-                                    val p = pb.start()
-                                    p.inputStream.bufferedReader().readText().trim().ifBlank { "Paired (exit ${p.waitFor()})" }
-                                }.getOrElse { it.message ?: "Pair failed" }
-                            }
-                            busy = false
-                        }
-                    },
-                    shape = OneCoreTokens.Radii.Pill,
-                ) { Text("Pair") }
+            if (!adbInstalled) {
                 Surface(
                     onClick = {
-                        if (!busy && adbBin.exists() && ipPort.isNotBlank()) {
+                        if (!busy) {
+                            if (!bashBin.exists()) {
+                                installNote = "Install Linux Environment in Modules & Runtimes first."
+                                return@Surface
+                            }
                             busy = true
+                            installNote = "Installing android-tools..."
                             scope.launch {
-                                adbStatus = withContext(Dispatchers.IO) {
+                                val result = withContext(Dispatchers.IO) {
                                     runCatching {
-                                        val pb = ProcessBuilder(adbBin.absolutePath, "connect", ipPort.trim())
-                                        pb.environment()["HOME"] = File(context.filesDir, "onecore-home").absolutePath
+                                        val pb = ProcessBuilder(bashBin.absolutePath, "-c", "apt update && apt install -y android-tools")
+                                        val env = pb.environment()
+                                        env["HOME"] = homeDir.absolutePath
+                                        env["PREFIX"] = usrDir.absolutePath
+                                        env["PATH"] = "${usrDir.absolutePath}/bin:/system/bin"
+                                        env["LD_LIBRARY_PATH"] = "${usrDir.absolutePath}/lib"
                                         pb.redirectErrorStream(true)
                                         val p = pb.start()
-                                        p.inputStream.bufferedReader().readText().trim().ifBlank { "Connected (exit ${p.waitFor()})" }
-                                    }.getOrElse { it.message ?: "Connect failed" }
+                                        val out = p.inputStream.bufferedReader().readText().trim()
+                                        val code = p.waitFor()
+                                        if (code == 0 || adbBin.exists()) "ADB tools installed." else out.takeLast(220).ifBlank { "Install failed (exit $code)" }
+                                    }.getOrElse { it.message ?: "Install failed" }
                                 }
+                                adbInstalled = adbBin.exists()
+                                installNote = result
                                 busy = false
                             }
                         }
                     },
                     shape = OneCoreTokens.Radii.Pill,
-                    color = if (adbBin.exists() && ipPort.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.primary,
                 ) {
                     Text(
-                        text = if (busy) "Running..." else "Connect",
+                        text = if (busy) "Installing..." else "Install ADB Tools",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (adbBin.exists() && ipPort.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     )
                 }
+            } else {
+                Surface(
+                    onClick = {
+                        OneCoreAdbPairManager.startDiscoveryAndNotification(context)
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = "Start Pairing Notification & Open Settings",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+                OutlinedTextField(
+                    value = pairCode,
+                    onValueChange = { pairCode = it },
+                    label = { Text("6-digit Pairing Code") },
+                    singleLine = true,
+                    shape = OneCoreTokens.Radii.Input,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !busy && pairCode.isNotBlank(),
+                        onClick = {
+                            busy = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    OneCoreAdbPairManager.pairWithCode(context, pairCode)
+                                }
+                                busy = false
+                            }
+                        },
+                        shape = OneCoreTokens.Radii.Pill,
+                    ) { Text(if (busy) "Pairing..." else "Pair with Code") }
+                }
             }
+            Text(
+                text = installNote ?: pairStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (pairTarget != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

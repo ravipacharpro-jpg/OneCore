@@ -89,9 +89,17 @@ object BridgeCatalog {
                 val variantsArr = m.optJSONArray("variants")
                 if (variantsArr != null) {
                     for (j in 0 until variantsArr.length()) {
-                        val k = variantsArr.optString(j).trim()
-                        if (k.isNotEmpty()) {
-                            variantsList.add(k.replaceFirstChar { it.uppercase() })
+                        val obj = variantsArr.optJSONObject(j)
+                        val raw = obj?.optString("id")?.trim()?.ifBlank { null }
+                            ?: variantsArr.optString(j).trim().takeUnless { it.startsWith("{") }
+                            ?: ""
+                        if (raw.isNotEmpty()) {
+                            val label = if (raw.equals("xhigh", ignoreCase = true)) {
+                                "XHigh"
+                            } else {
+                                raw.replaceFirstChar { it.uppercase() }
+                            }
+                            if (label !in variantsList) variantsList.add(label)
                         }
                     }
                 }
