@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -388,22 +389,26 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val sseIdle = AtomicBoolean(false)
         val sseError = AtomicReference<String?>(null)
         val sseText = AtomicReference<String?>(null)
+        val activeSseConn = AtomicReference<HttpURLConnection?>(null)
+        val activePromptConn = AtomicReference<HttpURLConnection?>(null)
         val wakeChannel = Channel<Unit>(Channel.CONFLATED)
 
         coroutineScope {
             val sseJob = launch(Dispatchers.IO) {
-                runCatching {
-                    val sseConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/event").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 5000
-                        readTimeout = 0
-                        setRequestProperty("Accept", "text/event-stream")
-                        bridge.applyAuth(this)
-                    }
-                    if (sseConn.responseCode !in 200..299) return@runCatching
-                    sseConn.inputStream.bufferedReader().use { reader ->
-                        while (true) {
-                            val line = reader.readLine() ?: break
+                try {
+                    runCatching {
+                        val sseConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/event").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 5000
+                            readTimeout = 0
+                            setRequestProperty("Accept", "text/event-stream")
+                            bridge.applyAuth(this)
+                        }
+                        activeSseConn.set(sseConn)
+                        if (sseConn.responseCode !in 200..299) return@runCatching
+                        sseConn.inputStream.bufferedReader().use { reader ->
+                            while (isActive) {
+                                val line = reader.readLine() ?: break
                             if (!line.startsWith("data:")) continue
                             val payload = line.removePrefix("data:").trim()
                             if (payload.isEmpty() || payload == "[DONE]") continue
@@ -463,6 +468,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             }
                         }
                     }
+                } finally {
+                    activeSseConn.getAndSet(null)?.disconnect()
                 }
             }
             val postJob = launch(Dispatchers.IO) {
@@ -491,8 +498,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                             setRequestProperty("Content-Type", "application/json")
                             bridge.applyAuth(this)
                         }
+                        activePromptConn.set(promptConn)
                         promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                         val code = promptConn.responseCode
+                        activePromptConn.compareAndSet(promptConn, null)
                         if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
                     }
                     if (res.isSuccess) {
@@ -702,6 +711,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 }
                 error(sseError.get() ?: lastRetryErr ?: "Timed out waiting for OpenCode response")
             } finally {
+                activePromptConn.getAndSet(null)?.disconnect()
+                activeSseConn.getAndSet(null)?.disconnect()
                 postJob.cancel()
                 sseJob.cancel()
             }
