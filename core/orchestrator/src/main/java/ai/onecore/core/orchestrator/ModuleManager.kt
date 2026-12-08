@@ -23,7 +23,7 @@ enum class ManagedModuleId(
     val subtitle: String,
     val githubRepo: String?,
 ) {
-    LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", "termux/termux-packages"),
+    LINUX_ENV("linux_env", "Linux Environment", "Isolated bash, curl & CLI tools", null),
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent", "anomalyco/opencode"),
     ANTIGRAVITY("antigravity", "Antigravity", "Gemini & cloud reasoning", null),
     OBSCURA("obscura", "Obscura Browser", "Headless Rust agent browser", "h4ckf0r0day/obscura"),
@@ -223,6 +223,7 @@ class ModuleManager(
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "OneCore-Android")
         }
+        if (conn.responseCode !in 200..299) return@runCatching false
         val total = conn.contentLengthLong.coerceAtLeast(1L)
         val tmp = File(dest.parentFile, "${dest.name}.tmp")
         conn.inputStream.use { input ->
@@ -282,11 +283,15 @@ class ModuleManager(
                     val rel = entry.name.removePrefix("./").removePrefix("/")
                     if (rel.isEmpty() || rel.contains("..")) continue
                     val out = File(bridge.prefixDir, rel)
-                    if (!out.canonicalPath.startsWith(bridge.prefixDir.canonicalPath)) continue
+                    if (!out.parentFile?.canonicalPath.orEmpty().startsWith(bridge.prefixDir.canonicalPath)) continue
                     if (entry.isDirectory) {
                         out.mkdirs()
                     } else {
                         out.parentFile?.mkdirs()
+                        if (out.exists() || runCatching { Os.lstat(out.absolutePath) != null }.getOrDefault(false)) {
+                            out.setWritable(true, true)
+                            out.delete()
+                        }
                         zip.getInputStream(entry).use { input ->
                             out.outputStream().use { input.copyTo(it) }
                         }

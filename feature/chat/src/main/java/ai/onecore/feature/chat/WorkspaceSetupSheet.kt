@@ -176,11 +176,21 @@ fun WorkspaceSetupSheet(
                 subtitle = "Keep local AI bridge active during long coding runs",
                 granted = hasBattery,
                 onClick = {
-                    val intent = Intent(
+                    val direct = Intent(
                         Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
                         Uri.parse("package:${context.packageName}"),
-                    )
-                    runCatching { context.startActivity(intent) }
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val appDetails = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(direct) }
+                        .onFailure {
+                            runCatching { context.startActivity(listIntent) }
+                                .onFailure { runCatching { context.startActivity(appDetails) } }
+                        }
                 },
             )
 
