@@ -264,6 +264,7 @@ fun OneCoreChatScreen(
     var selectedVoiceName by remember { mutableStateOf(uiPrefs.getString("tts_voice_name", "") ?: "") }
     var speechRate by remember { mutableFloatStateOf(uiPrefs.getFloat("tts_speech_rate", 0.90f)) }
     var voiceAutoSend by remember { mutableStateOf(uiPrefs.getBoolean("voice_auto_send", false)) }
+    var pendingVoiceSend by remember { mutableStateOf(false) }
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -416,7 +417,7 @@ fun OneCoreChatScreen(
                     val merged = if (voiceBaseText.isBlank()) spoken else "${voiceBaseText.trimEnd()} $spoken"
                     input = TextFieldValue(text = merged, selection = TextRange(merged.length))
                     if (voiceAutoSend) {
-                        sendCurrentMessage()
+                        pendingVoiceSend = true
                     }
                 }
                 isVoiceListening = false
@@ -752,6 +753,13 @@ fun OneCoreChatScreen(
             }
         }
         dispatchPrompt(fullPrompt, displayPrompt, firstImage)
+    }
+
+    LaunchedEffect(pendingVoiceSend) {
+        if (pendingVoiceSend) {
+            pendingVoiceSend = false
+            sendCurrentMessage()
+        }
     }
 
     ModalNavigationDrawer(
@@ -1445,7 +1453,7 @@ fun OneCoreChatScreen(
                 }
             },
             confirmButton = {
-                Button(
+                TextButton(
                     enabled = updateDownloadPct == null,
                     onClick = {
                         updateDownloadPct = 0
