@@ -1727,6 +1727,7 @@ private fun MessageBubble(
                             markdown = msg.text,
                             textColor = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
                         )
                     }
                 }
@@ -1735,6 +1736,7 @@ private fun MessageBubble(
                     markdown = msg.text,
                     textColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
                 )
             }
         }

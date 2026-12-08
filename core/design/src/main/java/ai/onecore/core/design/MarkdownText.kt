@@ -4,14 +4,21 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -34,10 +41,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -85,18 +96,23 @@ fun OneCoreMarkdownText(
     markdown: String,
     textColor: Color,
     modifier: Modifier = Modifier,
+    richOpenCodeMode: Boolean = false,
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.TextBlock -> {
-                    val annotated = remember(block.text, textColor) { formatInlineMarkdown(block.text, textColor) }
-                    Text(
-                        text = annotated,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = textColor,
-                    )
+                    if (!richOpenCodeMode) {
+                        val annotated = remember(block.text, textColor) { formatInlineMarkdown(block.text, textColor, rich = false) }
+                        Text(
+                            text = annotated,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = textColor,
+                        )
+                    } else {
+                        OpenCodeRichTextBlock(text = block.text, textColor = textColor)
+                    }
                 }
                 is MarkdownBlock.CodeBlock -> {
                     CodeSnippetCard(language = block.language, code = block.code)
@@ -106,21 +122,279 @@ fun OneCoreMarkdownText(
     }
 }
 
-private fun formatInlineMarkdown(text: String, baseColor: Color): AnnotatedString = buildAnnotatedString {
-    val boldRegex = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__|`([^`]+)`")
+@Composable
+private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
+    val lines = remember(text) { text.lines() }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        var idx = 0
+        while (idx < lines.size) {
+            val line = lines[idx]
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                idx++
+                continue
+            }
+            // Horizontal rule
+            if (trimmed == "---" || trimmed == "***" || trimmed == "___") {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                idx++
+                continue
+            }
+            // Headings (# to ####)
+            val headingMatch = Regex("^(#{1,4})\\s+(.+)$").matchEntire(trimmed)
+            if (headingMatch != null) {
+                val level = headingMatch.groupValues[1].length
+                val content = headingMatch.groupValues[2]
+                val style = when (level) {
+                    1 -> MaterialTheme.typography.titleMedium
+                    2 -> MaterialTheme.typography.titleSmall
+                    else -> MaterialTheme.typography.bodyLarge
+                }
+                Text(
+                    text = formatInlineMarkdown(content, textColor, rich = true),
+                    style = style.copy(fontWeight = FontWeight.Bold),
+                    color = textColor,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                )
+                idx++
+                continue
+            }
+            // Blockquote (> ...)
+            if (trimmed.startsWith(">")) {
+                val quoteLines = mutableListOf<String>()
+                while (idx < lines.size && lines[idx].trim().startsWith(">")) {
+                    quoteLines.add(lines[idx].trim().removePrefix(">").trimStart())
+                    idx++
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min)
+                        .background(OneCoreTokens.Colors.Mint.copy(alpha = 0.08f), RoundedCornerShape(6.dp))
+                        .padding(vertical = 6.dp, horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(OneCoreTokens.Colors.Mint, RoundedCornerShape(2.dp)),
+                    )
+                    Text(
+                        text = formatInlineMarkdown(quoteLines.joinToString("\n"), textColor.copy(alpha = 0.9f), rich = true),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor.copy(alpha = 0.9f),
+                    )
+                }
+                continue
+            }
+            // Markdown Table (| col | col |)
+            if (trimmed.startsWith("|") && trimmed.endsWith("|") && idx + 1 < lines.size &&
+                lines[idx + 1].trim().let { it.startsWith("|") && it.contains("-") }
+            ) {
+                val tableRows = mutableListOf<List<String>>()
+                while (idx < lines.size) {
+                    val rowTrim = lines[idx].trim()
+                    if (!rowTrim.startsWith("|") || !rowTrim.endsWith("|")) break
+                    val cells = rowTrim.trim('|').split("|").map { it.trim() }
+                    val isSeparator = cells.all { it.isNotEmpty() && it.all { ch -> ch == '-' || ch == ':' || ch == ' ' } }
+                    if (!isSeparator) tableRows.add(cells)
+                    idx++
+                }
+                if (tableRows.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFF0D0F13),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    ) {
+                        Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            tableRows.forEachIndexed { rIdx, row ->
+                                Row(
+                                    modifier = Modifier
+                                        .background(if (rIdx == 0) OneCoreTokens.Colors.Mint.copy(alpha = 0.12f) else Color.Transparent)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    row.forEach { cell ->
+                                        Text(
+                                            text = formatInlineMarkdown(cell, textColor, rich = true),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                            color = textColor,
+                                        )
+                                    }
+                                }
+                                if (rIdx < tableRows.lastIndex) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                }
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+            // Bullet list (- , * , + )
+            val bulletMatch = Regex("^(\\s*)([-*+])\\s+(.+)$").matchEntire(line)
+            if (bulletMatch != null) {
+                val indentLevel = (bulletMatch.groupValues[1].length / 2).coerceAtMost(3)
+                val content = bulletMatch.groupValues[3]
+                val dot = if (indentLevel == 0) "•" else "◦"
+                Row(
+                    modifier = Modifier.padding(start = (indentLevel * 14).dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = dot,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OneCoreTokens.Colors.Mint,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = formatInlineMarkdown(content, textColor, rich = true),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor,
+                    )
+                }
+                idx++
+                continue
+            }
+            // Numbered list (1. , 2. )
+            val numMatch = Regex("^(\\s*)(\\d+\\.)\\s+(.+)$").matchEntire(line)
+            if (numMatch != null) {
+                val indentLevel = (numMatch.groupValues[1].length / 2).coerceAtMost(3)
+                val num = numMatch.groupValues[2]
+                val content = numMatch.groupValues[3]
+                Row(
+                    modifier = Modifier.padding(start = (indentLevel * 14).dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text(
+                        text = num,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = OneCoreTokens.Colors.Mint,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = formatInlineMarkdown(content, textColor, rich = true),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor,
+                    )
+                }
+                idx++
+                continue
+            }
+            // Regular paragraph line(s)
+            val para = StringBuilder(line)
+            idx++
+            while (idx < lines.size) {
+                val next = lines[idx]
+                val nt = next.trim()
+                if (nt.isEmpty() || nt == "---" || nt == "***" || nt == "___" ||
+                    nt.startsWith("#") || nt.startsWith(">") || nt.startsWith("|") ||
+                    Regex("^\\s*[-*+]\\s+.+$").matches(next) ||
+                    Regex("^\\s*\\d+\\.\\s+.+$").matches(next)
+                ) {
+                    break
+                }
+                para.append('\n').append(next)
+                idx++
+            }
+            Text(
+                text = formatInlineMarkdown(para.toString(), textColor, rich = true),
+                style = MaterialTheme.typography.bodyMedium,
+                color = textColor,
+            )
+        }
+    }
+}
+
+private fun formatInlineMarkdown(text: String, baseColor: Color, rich: Boolean = false): AnnotatedString = buildAnnotatedString {
+    if (!rich) {
+        val boldRegex = Regex("\\*\\*(.+?)\\*\\*|__(.+?)__|`([^`]+)`")
+        var idx = 0
+        for (m in boldRegex.findAll(text)) {
+            if (m.range.first > idx) append(text.substring(idx, m.range.first))
+            val boldGroup = m.groups[1]?.value ?: m.groups[2]?.value
+            val codeGroup = m.groups[3]?.value
+            if (boldGroup != null) {
+                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor))
+                append(boldGroup)
+                pop()
+            } else if (codeGroup != null) {
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = OneCoreTokens.Colors.Mint))
+                append(codeGroup)
+                pop()
+            }
+            idx = m.range.last + 1
+        }
+        if (idx < text.length) append(text.substring(idx))
+        return@buildAnnotatedString
+    }
+
+    val richRegex = Regex(
+        "\\*\\*\\*(.+?)\\*\\*\\*|" +
+            "\\*\\*(.+?)\\*\\*|" +
+            "__(.+?)__|" +
+            "~~(.+?)~~|" +
+            "`([^`]+)`|" +
+            "\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)|" +
+            "(?<![\\w*])\\*([^\\s*][^*]*?[^\\s*]|[^\\s*])\\*(?![\\w*])",
+    )
     var idx = 0
-    for (m in boldRegex.findAll(text)) {
+    for (m in richRegex.findAll(text)) {
         if (m.range.first > idx) append(text.substring(idx, m.range.first))
-        val boldGroup = m.groups[1]?.value ?: m.groups[2]?.value
-        val codeGroup = m.groups[3]?.value
-        if (boldGroup != null) {
-            pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor))
-            append(boldGroup)
-            pop()
-        } else if (codeGroup != null) {
-            pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = OneCoreTokens.Colors.Mint))
-            append(codeGroup)
-            pop()
+        val boldItalic = m.groups[1]?.value
+        val bold = m.groups[2]?.value ?: m.groups[3]?.value
+        val strike = m.groups[4]?.value
+        val code = m.groups[5]?.value
+        val linkText = m.groups[6]?.value
+        val linkUrl = m.groups[7]?.value
+        val italic = m.groups[8]?.value
+        when {
+            boldItalic != null -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic, color = baseColor))
+                append(boldItalic)
+                pop()
+            }
+            bold != null -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = baseColor))
+                append(bold)
+                pop()
+            }
+            strike != null -> {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough, color = baseColor.copy(alpha = 0.65f)))
+                append(strike)
+                pop()
+            }
+            code != null -> {
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, color = OneCoreTokens.Colors.Mint))
+                append(code)
+                pop()
+            }
+            linkText != null && linkUrl != null -> {
+                pushLink(
+                    LinkAnnotation.Url(
+                        url = linkUrl,
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = OneCoreTokens.Colors.Mint, textDecoration = TextDecoration.Underline),
+                        ),
+                    ),
+                )
+                append(linkText)
+                pop()
+            }
+            italic != null -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic, color = baseColor))
+                append(italic)
+                pop()
+            }
         }
         idx = m.range.last + 1
     }
