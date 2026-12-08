@@ -12,6 +12,7 @@ data class ModelOption(
     val modelId: String,
     val displayName: String,
     val isFree: Boolean = false,
+    val supportsReasoning: Boolean = false,
 )
 
 object BridgeCatalog {
@@ -46,7 +47,17 @@ object BridgeCatalog {
             val firstCost = costArr?.optJSONObject(0)
             val isFree = pid == "opencode" || mid.contains("free", ignoreCase = true) ||
                 (firstCost != null && firstCost.optDouble("input", 1.0) == 0.0 && firstCost.optDouble("output", 1.0) == 0.0)
-            list.add(ModelOption(providerId = pid, modelId = mid, displayName = name, isFree = isFree))
+            val supportsReasoning = m.optJSONObject("compatibility")?.has("reasoningField") == true ||
+                m.optJSONObject("capabilities")?.optBoolean("reasoning", false) == true
+            list.add(
+                ModelOption(
+                    providerId = pid,
+                    modelId = mid,
+                    displayName = name,
+                    isFree = isFree,
+                    supportsReasoning = supportsReasoning,
+                )
+            )
         }
         list.sortedWith(compareByDescending<ModelOption> { it.isFree }.thenBy { it.displayName })
     }.onFailure {

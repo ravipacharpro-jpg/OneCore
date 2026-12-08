@@ -64,6 +64,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Settings
@@ -124,6 +125,7 @@ fun OneCoreChatScreen(
     val savedSessions by resolvedHistoryRepo.sessions.collectAsState()
     var activeAgent by remember { mutableStateOf(AgentKind.OPENCODE) }
     var selectedModel by remember { mutableStateOf<ModelOption?>(null) }
+    var reasoningLevel by remember { mutableStateOf("Auto") }
     var availableModels by remember { mutableStateOf<List<ModelOption>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
@@ -184,7 +186,7 @@ fun OneCoreChatScreen(
         val sessionIdForRun = currentSessionId
         scope.launch {
             resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
-            orchestrator.dispatch(activeAgent, text, manifest, selectedModel) { vault.getToken(it) }.collect { event ->
+            orchestrator.dispatch(activeAgent, text, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
                 when (event) {
                     is OrchestratorEvent.StepUpdate -> {
                         val idx = liveSteps.indexOfFirst { it.id == event.step.id }
@@ -366,6 +368,7 @@ fun OneCoreChatScreen(
                 OneCoreTopBar(
                     activeAgent = activeAgent,
                     selectedModel = selectedModel,
+                    reasoningLevel = reasoningLevel,
                     onOpenMenu = { scope.launch { drawerState.open() } },
                     onOpenModels = {
                         showModelSheet = true
@@ -416,6 +419,27 @@ fun OneCoreChatScreen(
                         if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
+                            }
+                        } else if (isRunning) {
+                            item(key = "typing-pill") {
+                                Surface(
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = "Thinking...",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -482,6 +506,8 @@ fun OneCoreChatScreen(
             models = availableModels,
             isLoading = modelsLoading,
             selected = selectedModel,
+            reasoningLevel = reasoningLevel,
+            onSelectReasoning = { reasoningLevel = it },
             onSelect = {
                 selectedModel = it
                 showModelSheet = false
@@ -534,6 +560,7 @@ fun OneCoreChatScreen(
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
     selectedModel: ModelOption?,
+    reasoningLevel: String,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
     onNewChat: () -> Unit,
@@ -543,28 +570,45 @@ private fun OneCoreTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onOpenMenu) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onOpenModels() }
-                        .padding(start = 4.dp, top = 4.dp, bottom = 4.dp),
+                Surface(
+                    onClick = onOpenModels,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                 ) {
-                    Text("OneCore", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        text = if (activeAgent == AgentKind.OPENCODE && selectedModel != null) {
-                            "${activeAgent.displayName} · ${selectedModel.displayName}"
-                        } else {
-                            activeAgent.displayName
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = selectedModel?.displayName ?: "Big Pickle (Default)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${activeAgent.displayName} · $reasoningLevel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Switch model",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = onNewChat) {
                     Icon(Icons.Rounded.Add, contentDescription = "New Chat")
@@ -982,6 +1026,8 @@ private fun ModelPickerSheet(
     models: List<ModelOption>,
     isLoading: Boolean,
     selected: ModelOption?,
+    reasoningLevel: String,
+    onSelectReasoning: (String) -> Unit,
     onSelect: (ModelOption?) -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
@@ -1000,7 +1046,32 @@ private fun ModelPickerSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("Models", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("Models & Thinking Level", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("Auto", "Low", "Medium", "High", "Max").forEach { level ->
+                    val active = level == reasoningLevel
+                    Surface(
+                        onClick = { onSelectReasoning(level) },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = level,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    }
+                }
+            }
             if (isLoading && models.isEmpty()) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 20.dp),
@@ -1045,14 +1116,26 @@ private fun ModelPickerSheet(
                                     Text(m.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                     Text(m.providerId, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                if (m.isFree) {
-                                    Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
-                                        Text(
-                                            text = "Free",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                        )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (m.supportsReasoning) {
+                                        Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.surface) {
+                                            Text(
+                                                text = "Thinking",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
+                                    }
+                                    if (m.isFree) {
+                                        Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)) {
+                                            Text(
+                                                text = "Free",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

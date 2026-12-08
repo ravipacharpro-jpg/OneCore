@@ -47,6 +47,7 @@ interface AgentAdapter {
         prompt: String,
         manifest: CapabilityManifest,
         selectedModel: ModelOption?,
+        reasoningLevel: String = "Auto",
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent>
 }
@@ -58,39 +59,31 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         prompt: String,
         manifest: CapabilityManifest,
         selectedModel: ModelOption?,
+        reasoningLevel: String,
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> = flow {
-        val step1 = AgentStep(title = "Reading Capability Manifest", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
-        emit(OrchestratorEvent.StepUpdate(step1))
-
         // Try local OpenCode engine first (supports free built-in models with zero API key)
         if (bridge != null && isOpenCodeInstalled(bridge)) {
             if (!bridge.awaitReady(15000L)) {
                 val failStep = AgentStep(title = "Bridge Starting", detail = "Local OpenCode bridge is still starting", state = TaskStepState.FAILED)
-                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Local OpenCode bridge is still starting. Please send your message again in a moment.", steps = listOf(step1, failStep))))
+                emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Local OpenCode bridge is still starting. Please send your message again in a moment.", steps = listOf(failStep))))
                 return@flow
             }
-            val startStep = AgentStep(title = "Running OpenCode Engine", detail = selectedModel?.displayName ?: "Default free model", state = TaskStepState.RUNNING)
-            emit(OrchestratorEvent.StepUpdate(startStep))
-            val localRes = runLocalOpenCode(prompt, bridge, selectedModel)
+            val localRes = runLocalOpenCode(prompt, bridge, selectedModel, reasoningLevel)
             localRes.fold(
                 onSuccess = { outcome ->
-                    val steps = buildList {
-                        add(step1)
-                        if (!outcome.reasoning.isNullOrBlank()) {
-                            add(AgentStep(title = "Reasoning", detail = outcome.reasoning.take(280), state = TaskStepState.COMPLETED))
-                        }
-                        add(startStep.copy(state = TaskStepState.COMPLETED, detail = "Response received"))
-                    }
-                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, steps = steps)))
+                    // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = outcome.text, steps = outcome.toolSteps)))
                 },
                 onFailure = { err ->
-                    val failStep = startStep.copy(state = TaskStepState.FAILED, detail = err.message ?: "OpenCode error")
-                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "OpenCode error: ${err.message}", steps = listOf(step1, failStep))))
+                    val failStep = AgentStep(title = "OpenCode Error", detail = err.message ?: "OpenCode error", state = TaskStepState.FAILED)
+                    emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "OpenCode error: ${err.message}", steps = listOf(failStep))))
                 },
             )
             return@flow
         }
+
+        val step1 = AgentStep(title = "Reading Capability Manifest", detail = manifest.summaryLine(), state = TaskStepState.COMPLETED)
 
         val apiKey = tokenProvider("opencode")
         if (apiKey.isNullOrBlank()) {
@@ -157,7 +150,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         )
     }.flowOn(Dispatchers.IO)
 
-    private data class LocalOpenCodeOutcome(val text: String, val reasoning: String?)
+    private data class LocalOpenCodeOutcome(val text: String, val toolSteps: List<AgentStep>)
 
     private fun isOpenCodeInstalled(bridge: BridgeProcessManager): Boolean {
         if (File(bridge.homeDir, ".opencode/bin/opencode").exists()) return true
@@ -176,6 +169,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         prompt: String,
         bridge: BridgeProcessManager,
         selectedModel: ModelOption?,
+        reasoningLevel: String,
     ): Result<LocalOpenCodeOutcome> = runCatching {
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -221,7 +215,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
         }
-        val body = JSONObject().put("text", prompt)
+        val body = JSONObject().put("text", prompt).apply {
+            if (reasoningLevel != "Auto") {
+                put("variant", reasoningLevel.lowercase())
+                put("reasoningEffort", reasoningLevel.lowercase())
+            }
+        }
         promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
         if (promptConn.responseCode !in 200..299) error("OpenCode rejected prompt (HTTP ${promptConn.responseCode})")
 
@@ -246,19 +245,25 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 }
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
-                val reasonBuf = StringBuilder()
+                val toolSteps = mutableListOf<AgentStep>()
                 for (j in 0 until parts.length()) {
                     val p = parts.optJSONObject(j) ?: continue
-                    val pType = p.optString("type")
+                    val pType = p.optString("type").lowercase()
+                    if (pType.contains("tool") || p.has("tool") || p.has("toolName")) {
+                        val toolName = p.optString("tool").ifBlank { p.optString("toolName") }.ifBlank { "Command" }
+                        val detail = p.optString("title").ifBlank { p.optString("command") }.ifBlank { p.optString("state").take(140) }
+                        toolSteps.add(AgentStep(title = toolName, detail = detail.ifBlank { "Executed" }, state = TaskStepState.COMPLETED))
+                        continue
+                    }
+                    if (pType == "reasoning") continue
                     val t = p.optString("text").ifBlank { p.optString("content") }
-                    if (t.isBlank()) continue
-                    if (pType == "reasoning") reasonBuf.append(t) else textBuf.append(t)
+                    if (t.isNotBlank()) textBuf.append(t)
                 }
                 val finalText = textBuf.toString().trim()
                 if (finalText.isNotBlank()) {
                     return@runCatching LocalOpenCodeOutcome(
                         text = finalText,
-                        reasoning = reasonBuf.toString().trim().ifBlank { null },
+                        toolSteps = toolSteps,
                     )
                 }
             }
@@ -280,9 +285,10 @@ class OneCoreOrchestrator(
         prompt: String,
         manifest: CapabilityManifest,
         selectedModel: ModelOption? = null,
+        reasoningLevel: String = "Auto",
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
-        return adapter.runPrompt(prompt, manifest, selectedModel, tokenProvider)
+        return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, tokenProvider)
     }
 }
