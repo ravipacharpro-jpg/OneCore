@@ -2,6 +2,7 @@ package ai.onecore.core.orchestrator
 
 import ai.onecore.core.vault.CapabilityManifest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -35,6 +36,7 @@ data class ChatMessage(
 )
 
 sealed interface OrchestratorEvent {
+    data class SessionStarted(val sessionId: String) : OrchestratorEvent
     data class StepUpdate(val step: AgentStep) : OrchestratorEvent
     data class ContentDelta(val text: String) : OrchestratorEvent
     data class NeedsToken(val provider: String, val reason: String) : OrchestratorEvent
@@ -69,7 +71,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "Local OpenCode bridge is still starting. Please send your message again in a moment.", steps = listOf(failStep))))
                 return@flow
             }
-            val localRes = runLocalOpenCode(prompt, bridge, selectedModel, reasoningLevel)
+            val localRes = runLocalOpenCode(
+                prompt = prompt,
+                bridge = bridge,
+                selectedModel = selectedModel,
+                reasoningLevel = reasoningLevel,
+                onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
+                onDelta = { emit(OrchestratorEvent.ContentDelta(it)) },
+            )
             localRes.fold(
                 onSuccess = { outcome ->
                     // Apple/Meta clean UX: only attach execution steps card when commands/tools actually ran
@@ -165,11 +174,13 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }.getOrDefault(false)
     }
 
-    private fun runLocalOpenCode(
+    private suspend fun runLocalOpenCode(
         prompt: String,
         bridge: BridgeProcessManager,
         selectedModel: ModelOption?,
         reasoningLevel: String,
+        onSession: suspend (String) -> Unit,
+        onDelta: suspend (String) -> Unit,
     ): Result<LocalOpenCodeOutcome> = runCatching {
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -189,6 +200,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
         val sessionId = (createJson.optJSONObject("data") ?: createJson).optString("id")
         if (sessionId.isBlank()) error("OpenCode returned empty session ID")
+        onSession(sessionId)
 
         if (selectedModel != null) {
             val modelConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/model").openConnection() as HttpURLConnection).apply {
@@ -225,8 +237,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         if (promptConn.responseCode !in 200..299) error("OpenCode rejected prompt (HTTP ${promptConn.responseCode})")
 
         var lastRetryErr: String? = null
-        repeat(60) {
-            Thread.sleep(700)
+        var lastStreamed = ""
+        var stablePolls = 0
+        repeat(120) {
+            delay(350)
             val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message?limit=6&order=desc").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 3000
@@ -236,6 +250,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             if (listConn.responseCode !in 200..299) return@repeat
             val listJson = JSONObject(listConn.inputStream.bufferedReader().use { it.readText() })
             val arr = listJson.optJSONArray("data") ?: return@repeat
+            var sessionIdle = false
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                if (item.optString("type") == "idle") {
+                    sessionIdle = true
+                    break
+                }
+            }
             for (i in 0 until arr.length()) {
                 val msg = arr.optJSONObject(i) ?: continue
                 val roleOrType = msg.optString("type").ifBlank { msg.optString("role") }
@@ -243,6 +265,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 msg.optJSONObject("retry")?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
                     lastRetryErr = it
                 }
+                val completedAt = msg.optJSONObject("time")?.optLong("completed", 0L) ?: 0L
                 val parts = msg.optJSONArray("content") ?: msg.optJSONArray("parts") ?: continue
                 val textBuf = StringBuilder()
                 val toolSteps = mutableListOf<AgentStep>()
@@ -261,10 +284,19 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 }
                 val finalText = textBuf.toString().trim()
                 if (finalText.isNotBlank()) {
-                    return@runCatching LocalOpenCodeOutcome(
-                        text = finalText,
-                        toolSteps = toolSteps,
-                    )
+                    if (finalText != lastStreamed) {
+                        lastStreamed = finalText
+                        stablePolls = 0
+                        onDelta(finalText)
+                    } else {
+                        stablePolls++
+                    }
+                    if (sessionIdle || completedAt > 0L || stablePolls >= 3) {
+                        return@runCatching LocalOpenCodeOutcome(
+                            text = finalText,
+                            toolSteps = toolSteps,
+                        )
+                    }
                 }
             }
         }
@@ -273,12 +305,30 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 }
 
 class OneCoreOrchestrator(
-    bridge: BridgeProcessManager? = null,
+    private val bridge: BridgeProcessManager? = null,
     adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge)),
 ) {
     private val registry: Map<AgentKind, AgentAdapter> = adapters.associateBy { it.kind }
 
     fun availableAgents(): List<AgentKind> = registry.keys.toList()
+
+    fun abortSession(sessionId: String?) {
+        val b = bridge ?: return
+        val sid = sessionId ?: return
+        Thread {
+            runCatching {
+                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/abort").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 2000
+                    readTimeout = 3000
+                    doOutput = true
+                    b.applyAuth(this)
+                }
+                conn.outputStream.use { it.write("{}".toByteArray()) }
+                conn.responseCode
+            }
+        }.start()
+    }
 
     fun dispatch(
         agent: AgentKind,

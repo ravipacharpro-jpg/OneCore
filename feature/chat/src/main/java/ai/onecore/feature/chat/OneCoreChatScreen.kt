@@ -61,13 +61,17 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -101,12 +105,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -134,6 +142,10 @@ fun OneCoreChatScreen(
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val liveSteps = remember { mutableStateListOf<AgentStep>() }
     var isRunning by remember { mutableStateOf(false) }
+    var streamingText by remember { mutableStateOf("") }
+    var activeRunJob by remember { mutableStateOf<Job?>(null) }
+    var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -154,8 +166,9 @@ fun OneCoreChatScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
+    val clipboard = LocalClipboardManager.current
 
-    LaunchedEffect(messages.size, liveSteps.size) {
+    LaunchedEffect(messages.size, liveSteps.size, streamingText.length) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
         }
@@ -170,29 +183,60 @@ fun OneCoreChatScreen(
     }
 
     fun startNewChat() {
+        activeRunJob?.cancel()
+        activeRunJob = null
+        activeRemoteSessionId = null
+        isRunning = false
+        streamingText = ""
+        editingIndex = null
         messages.clear()
         liveSteps.clear()
         currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
-    fun sendCurrentMessage() {
-        val text = input.trim()
+    fun stopCurrentGeneration() {
+        activeRunJob?.cancel()
+        activeRunJob = null
+        orchestrator.abortSession(activeRemoteSessionId)
+        activeRemoteSessionId = null
+        if (streamingText.isNotBlank()) {
+            messages.add(ChatMessage(isUser = false, agent = activeAgent, text = streamingText))
+            val sid = currentSessionId
+            scope.launch { resolvedHistoryRepo.saveSession(sid, activeAgent, messages.toList()) }
+        }
+        streamingText = ""
+        liveSteps.clear()
+        isRunning = false
+    }
+
+    fun dispatchPrompt(text: String) {
         if (text.isEmpty() || isRunning) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        input = ""
+        val editIdx = editingIndex
+        if (editIdx != null && editIdx in messages.indices) {
+            while (messages.size > editIdx) {
+                messages.removeAt(messages.lastIndex)
+            }
+            editingIndex = null
+        }
         messages.add(ChatMessage(isUser = true, agent = activeAgent, text = text))
         liveSteps.clear()
+        streamingText = ""
+        activeRemoteSessionId = null
         isRunning = true
         val sessionIdForRun = currentSessionId
-        scope.launch {
+        activeRunJob = scope.launch {
             resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
             orchestrator.dispatch(activeAgent, text, manifest, selectedModel, reasoningLevel) { vault.getToken(it) }.collect { event ->
                 when (event) {
+                    is OrchestratorEvent.SessionStarted -> activeRemoteSessionId = event.sessionId
                     is OrchestratorEvent.StepUpdate -> {
                         val idx = liveSteps.indexOfFirst { it.id == event.step.id }
                         if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
                     }
-                    is OrchestratorEvent.ContentDelta -> Unit
+                    is OrchestratorEvent.ContentDelta -> {
+                        streamingText = event.text
+                    }
                     is OrchestratorEvent.NeedsToken -> {
                         pendingTokenRequest = TokenRequestPayload(
                             requestId = "${event.provider}-${System.currentTimeMillis()}",
@@ -204,6 +248,8 @@ fun OneCoreChatScreen(
                     }
                     is OrchestratorEvent.Completed -> {
                         liveSteps.clear()
+                        streamingText = ""
+                        activeRemoteSessionId = null
                         messages.add(event.finalMessage)
                         resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
                         isRunning = false
@@ -211,6 +257,13 @@ fun OneCoreChatScreen(
                 }
             }
         }
+    }
+
+    fun sendCurrentMessage() {
+        val text = input.trim()
+        if (text.isEmpty() || isRunning) return
+        input = ""
+        dispatchPrompt(text)
     }
 
     ModalNavigationDrawer(
@@ -383,8 +436,15 @@ fun OneCoreChatScreen(
                 OneCoreComposer(
                     value = input,
                     onValueChange = { input = it },
-                    enabled = !isRunning && input.isNotBlank(),
+                    isRunning = isRunning,
+                    isEditing = editingIndex != null,
+                    enabled = input.isNotBlank(),
                     activeAgent = activeAgent,
+                    onCancelEdit = {
+                        editingIndex = null
+                        input = ""
+                    },
+                    onStop = ::stopCurrentGeneration,
                     onSend = ::sendCurrentMessage,
                 )
             },
@@ -413,14 +473,52 @@ fun OneCoreChatScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        items(messages, key = { it.id }) { msg ->
-                            MessageBubble(msg = msg)
+                        items(messages.size, key = { messages[it].id }) { idx ->
+                            val msg = messages[idx]
+                            MessageBubble(
+                                msg = msg,
+                                onCopy = {
+                                    clipboard.setText(AnnotatedString(msg.text))
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onEdit = if (msg.isUser && !isRunning) {
+                                    {
+                                        editingIndex = idx
+                                        input = msg.text
+                                    }
+                                } else {
+                                    null
+                                },
+                                onRegenerate = if (!msg.isUser && !isRunning) {
+                                    {
+                                        val prevUserIdx = (idx - 1 downTo 0).firstOrNull { messages[it].isUser }
+                                        if (prevUserIdx != null) {
+                                            val promptText = messages[prevUserIdx].text
+                                            editingIndex = prevUserIdx
+                                            dispatchPrompt(promptText)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        if (streamingText.isNotBlank()) {
+                            item(key = "streaming-bubble") {
+                                MessageBubble(
+                                    msg = ChatMessage(isUser = false, agent = activeAgent, text = streamingText),
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(streamingText))
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                )
+                            }
                         }
                         if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = true)
                             }
-                        } else if (isRunning) {
+                        } else if (isRunning && streamingText.isBlank()) {
                             item(key = "typing-pill") {
                                 Surface(
                                     shape = OneCoreTokens.Radii.Pill,
@@ -623,8 +721,12 @@ private fun OneCoreTopBar(
 private fun OneCoreComposer(
     value: String,
     onValueChange: (String) -> Unit,
+    isRunning: Boolean,
+    isEditing: Boolean,
     enabled: Boolean,
     activeAgent: AgentKind,
+    onCancelEdit: () -> Unit,
+    onStop: () -> Unit,
     onSend: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
@@ -635,6 +737,24 @@ private fun OneCoreComposer(
                 .imePadding(),
         ) {
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            if (isEditing) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Editing message",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    IconButton(onClick = onCancelEdit, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel edit", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -648,7 +768,7 @@ private fun OneCoreComposer(
                     placeholder = { Text("Message ${activeAgent.displayName}...") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                    keyboardActions = KeyboardActions(onSend = { if (enabled) onSend() }),
+                    keyboardActions = KeyboardActions(onSend = { if (!isRunning && enabled) onSend() }),
                     shape = OneCoreTokens.Radii.Input,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = MaterialTheme.colorScheme.primary,
@@ -657,17 +777,25 @@ private fun OneCoreComposer(
                     modifier = Modifier.weight(1f),
                 )
                 Surface(
-                    onClick = onSend,
-                    enabled = enabled,
+                    onClick = if (isRunning) onStop else onSend,
+                    enabled = isRunning || enabled,
                     shape = OneCoreTokens.Radii.Pill,
-                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                    color = when {
+                        isRunning -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                        enabled -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.surfaceVariant
+                    },
                     modifier = Modifier.size(44.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            Icons.Rounded.ArrowUpward,
-                            contentDescription = "Send",
-                            tint = if (enabled) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            imageVector = if (isRunning) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                            contentDescription = if (isRunning) "Stop" else "Send",
+                            tint = when {
+                                isRunning -> MaterialTheme.colorScheme.error
+                                enabled -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                         )
                     }
                 }
@@ -677,7 +805,19 @@ private fun OneCoreComposer(
 }
 
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
+private fun MessageBubble(
+    msg: ChatMessage,
+    onCopy: () -> Unit = {},
+    onEdit: (() -> Unit)? = null,
+    onRegenerate: (() -> Unit)? = null,
+) {
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400)
+            copied = false
+        }
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (msg.isUser) Alignment.End else Alignment.Start,
@@ -705,6 +845,50 @@ private fun MessageBubble(msg: ChatMessage) {
                     textColor = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            }
+        }
+        Row(
+            modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (msg.isUser) {
+                if (onEdit != null) {
+                    Row(
+                        modifier = Modifier.clickable { onEdit() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Edit", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.clickable {
+                        onCopy()
+                        copied = true
+                    }.padding(horizontal = 4.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(13.dp), tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = if (copied) "Copied" else "Copy",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (onRegenerate != null) {
+                    Row(
+                        modifier = Modifier.clickable { onRegenerate() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Regenerate", modifier = Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Retry", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }
