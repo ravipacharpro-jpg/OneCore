@@ -1044,7 +1044,7 @@ fun OneCoreChatScreen(
                                     horizontalArrangement = Arrangement.End,
                                 ) {
                                     Surface(
-                                        shape = OneCoreTokens.Radii.BubbleUser,
+                                        shape = OneCoreTokens.Radii.Card,
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                         modifier = Modifier.widthIn(max = 280.dp),
