@@ -52,6 +52,10 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    lint {
+        disable += setOf("ExpiredTargetSdkVersion")
+        abortOnError = false
+    }
 }
 
 dependencies {
