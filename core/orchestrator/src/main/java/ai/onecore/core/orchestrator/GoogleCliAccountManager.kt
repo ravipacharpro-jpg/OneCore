@@ -112,6 +112,11 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     .recoverCatching { TermuxPkgInstaller.installPackage(bridge, "nodejs", onStatus).getOrThrow() }
                     .getOrThrow()
             }
+            val certFile = File(bridge.prefixDir, "etc/tls/cert.pem")
+            if (!certFile.exists()) {
+                onStatus("Installing CA certificates...")
+                TermuxPkgInstaller.installPackage(bridge, "ca-certificates", onStatus)
+            }
             if (!npmBin.exists() && !npmCliJs.exists()) {
                 onStatus("Installing npm package manager...")
                 TermuxPkgInstaller.installPackage(bridge, "npm", onStatus).getOrThrow()
@@ -123,9 +128,10 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 else -> error("npm missing after nodejs install")
             }
             onStatus("Installing @google/gemini-cli...")
+            val caFlag = if (certFile.exists()) "$npmCmd config set cafile \"${certFile.absolutePath}\" && " else ""
             val npmRes = runShell(
                 bash,
-                "$npmCmd config set prefix \"${bridge.homeDir.absolutePath}/.npm-global\" && $npmCmd install -g @google/gemini-cli",
+                "${caFlag}$npmCmd config set prefix \"${bridge.homeDir.absolutePath}/.npm-global\" && $npmCmd install -g @google/gemini-cli",
             )
             if (npmRes.first != 0) error("Failed to install @google/gemini-cli: ${npmRes.second.takeLast(300)}")
             findGeminiBinary() ?: error("gemini binary not found after install")
@@ -169,6 +175,10 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     put("PREFIX", bridge.prefixDir.absolutePath)
                     put("TMPDIR", File(bridge.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
                     put("LD_LIBRARY_PATH", "${bridge.prefixDir.absolutePath}/lib:${bridge.prefixDir.absolutePath}/glibc/lib")
+                    val certPath = File(bridge.prefixDir, "etc/tls/cert.pem").absolutePath
+                    put("SSL_CERT_FILE", certPath)
+                    put("CURL_CA_BUNDLE", certPath)
+                    put("NODE_EXTRA_CA_CERTS", certPath)
                     put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
                     put("BROWSER", "echo")
                     put("NO_BROWSER", "false")
@@ -226,6 +236,10 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 put("PREFIX", bridge.prefixDir.absolutePath)
                 put("TMPDIR", File(bridge.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
                 put("LD_LIBRARY_PATH", "${bridge.prefixDir.absolutePath}/lib:${bridge.prefixDir.absolutePath}/glibc/lib")
+                val certPath = File(bridge.prefixDir, "etc/tls/cert.pem").absolutePath
+                put("SSL_CERT_FILE", certPath)
+                put("CURL_CA_BUNDLE", certPath)
+                put("NODE_EXTRA_CA_CERTS", certPath)
                 put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
             }
         }

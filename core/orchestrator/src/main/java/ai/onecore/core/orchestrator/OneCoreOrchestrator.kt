@@ -932,12 +932,17 @@ class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : Agent
         }
         val escapedPrompt = fullPrompt.replace("'", "'\"'\"'")
         val modeFlag = if (agentMode == "plan") "--approval-mode plan" else "-y"
+        val modelFlag = if (selectedModel?.providerId == "gemini" && selectedModel.modelId.isNotBlank()) {
+            "-m \"${selectedModel.modelId}\""
+        } else {
+            ""
+        }
         val execPrefix = if (geminiBin.name.endsWith(".js")) {
             "\"${File(b.prefixDir, "bin/node").absolutePath}\" \"${geminiBin.absolutePath}\""
         } else {
             "\"${geminiBin.absolutePath}\""
         }
-        val cmd = "$execPrefix $modeFlag -p '$escapedPrompt'"
+        val cmd = "$execPrefix $modeFlag $modelFlag -p '$escapedPrompt'"
 
         val outBuf = StringBuilder()
         val runResult = runCatching {
@@ -949,6 +954,10 @@ class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : Agent
                     put("PREFIX", b.prefixDir.absolutePath)
                     put("TMPDIR", File(b.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
                     put("LD_LIBRARY_PATH", "${b.prefixDir.absolutePath}/lib:${b.prefixDir.absolutePath}/glibc/lib")
+                    val certPath = File(b.prefixDir, "etc/tls/cert.pem").absolutePath
+                    put("SSL_CERT_FILE", certPath)
+                    put("CURL_CA_BUNDLE", certPath)
+                    put("NODE_EXTRA_CA_CERTS", certPath)
                     put("PATH", "${b.homeDir.absolutePath}/.npm-global/bin:${b.prefixDir.absolutePath}/bin:/system/bin")
                 }
             }

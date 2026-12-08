@@ -926,13 +926,14 @@ fun OneCoreChatScreen(
                         scope.launch { drawerState.open() }
                     },
                     onOpenModels = {
-                        if (activeAgent == AgentKind.GEMINI_CLI) {
-                            settingsInitialCategory = "google_accounts"
-                            showSettingsSheet = true
-                        } else {
-                            showModelSheet = true
+                        showModelSheet = true
+                        if (activeAgent == AgentKind.OPENCODE) {
                             loadModels()
                         }
+                    },
+                    onOpenGoogleAccounts = {
+                        settingsInitialCategory = "google_accounts"
+                        showSettingsSheet = true
                     },
                     onNewChat = {
                         startNewChat()
@@ -1426,11 +1427,43 @@ fun OneCoreChatScreen(
     }
 
     if (showModelSheet) {
+        val geminiModels = remember {
+            listOf(
+                ModelOption(
+                    providerId = "gemini",
+                    modelId = "gemini-2.5-pro",
+                    displayName = "Gemini 2.5 Pro",
+                    isFree = true,
+                    supportsReasoning = true,
+                ),
+                ModelOption(
+                    providerId = "gemini",
+                    modelId = "gemini-2.5-flash",
+                    displayName = "Gemini 2.5 Flash",
+                    isFree = true,
+                    supportsReasoning = true,
+                ),
+                ModelOption(
+                    providerId = "gemini",
+                    modelId = "gemini-2.5-flash-lite",
+                    displayName = "Gemini 2.5 Flash Lite",
+                    isFree = true,
+                    supportsReasoning = false,
+                ),
+            )
+        }
+        val pickerModels = if (activeAgent == AgentKind.GEMINI_CLI) geminiModels else availableModels
+        val pickerIntegrations = if (activeAgent == AgentKind.GEMINI_CLI) emptyList() else availableIntegrations
+        val pickerSelected = if (activeAgent == AgentKind.GEMINI_CLI) {
+            selectedModel?.takeIf { it.providerId == "gemini" } ?: geminiModels.first()
+        } else {
+            selectedModel
+        }
         ModelPickerSheet(
-            models = availableModels,
-            integrations = availableIntegrations,
-            isLoading = modelsLoading,
-            selected = selectedModel,
+            models = pickerModels,
+            integrations = pickerIntegrations,
+            isLoading = if (activeAgent == AgentKind.GEMINI_CLI) false else modelsLoading,
+            selected = pickerSelected,
             reasoningLevel = reasoningLevel,
             onSelectReasoning = {
                 reasoningLevel = it
@@ -1575,6 +1608,7 @@ private fun OneCoreTopBar(
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
+    onOpenGoogleAccounts: () -> Unit = {},
     onNewChat: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
@@ -1603,7 +1637,7 @@ private fun OneCoreTopBar(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = if (activeAgent == AgentKind.GEMINI_CLI) {
-                                    "Gemini CLI"
+                                    selectedModel?.takeIf { it.providerId == "gemini" }?.displayName ?: "Gemini 2.5 Pro"
                                 } else {
                                     selectedModel?.displayName ?: "Big Pickle (Default)"
                                 },
@@ -1614,7 +1648,7 @@ private fun OneCoreTopBar(
                             )
                             Text(
                                 text = if (activeAgent == AgentKind.GEMINI_CLI) {
-                                    activeGoogleEmail ?: "Sign in via Settings"
+                                    "Gemini CLI · ${activeGoogleEmail ?: "Not signed in"}"
                                 } else {
                                     "${activeAgent.displayName} · $reasoningLevel"
                                 },
@@ -1646,19 +1680,56 @@ private fun OneCoreTopBar(
                         )
                     }
                 }
-                Surface(
-                    onClick = onToggleAgentMode,
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = if (agentMode == "plan") MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Text(
-                        text = if (agentMode == "plan") "Plan" else "Build",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                    )
+                if (activeAgent == AgentKind.GEMINI_CLI) {
+                    Surface(
+                        onClick = onOpenGoogleAccounts,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (!activeGoogleEmail.isNullOrBlank()) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (!activeGoogleEmail.isNullOrBlank()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant
+                            },
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.AccountCircle,
+                                contentDescription = "Google Accounts",
+                                tint = if (!activeGoogleEmail.isNullOrBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = onToggleAgentMode,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (agentMode == "plan") MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = if (agentMode == "plan") "Plan" else "Build",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (agentMode == "plan") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                        )
+                    }
                 }
                 IconButton(onClick = onNewChat) {
                     Icon(Icons.Rounded.Add, contentDescription = "New Chat")
