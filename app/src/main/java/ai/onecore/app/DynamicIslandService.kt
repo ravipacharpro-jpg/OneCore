@@ -31,10 +31,12 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.util.Log
 import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.OvershootInterpolator
 import kotlinx.coroutines.CoroutineScope
@@ -86,10 +88,15 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        Log.d(TAG, "onStartCommand action=${intent?.action}")
         when (intent?.action) {
             DynamicIslandPrefs.ACTION_STOP -> {
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_LISTEN_NOW -> {
+                attachOverlayIfPermitted()
+                startListening(isWakePass = false)
             }
             DynamicIslandPrefs.ACTION_REFRESH -> {
                 applyVoicePreferences()
@@ -154,9 +161,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     private fun applyVoicePreferences() {
         val engine = tts ?: return
         if (!ttsReady) return
-        val prefs = getSharedPreferences("onecore_ui_prefs", Context.MODE_PRIVATE)
+        val prefs = getSharedPreferences("onecore_ui", Context.MODE_PRIVATE)
         val gender = DynamicIslandPrefs.getVoiceGender(this)
-        val speed = prefs.getFloat("tts_speed", 1.0f).coerceIn(0.6f, 1.8f)
+        val speed = prefs.getFloat("tts_speech_rate", 0.95f).coerceIn(0.6f, 1.8f)
 
         val locale = Locale("hi", "IN")
         if (engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) {
@@ -205,6 +212,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         val stopPi = PendingIntent.getService(
             this, 22, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val speakIntent = Intent(this, DynamicIslandService::class.java).setAction(ACTION_LISTEN_NOW)
+        val speakPi = PendingIntent.getService(
+            this, 23, speakIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, channelId)
         } else {
@@ -213,10 +224,11 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         }
         val notif = builder
             .setContentTitle("OneCore Voice Island")
-            .setContentText("Wake word: \"${DynamicIslandPrefs.getWakeWord(this)}\"")
+            .setContentText("Tap pill or say \"${DynamicIslandPrefs.getWakeWord(this)}\"")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .setContentIntent(openPi)
+            .addAction(Notification.Action.Builder(null, "Speak", speakPi).build())
             .addAction(Notification.Action.Builder(null, "Turn Off", stopPi).build())
             .build()
 
@@ -229,6 +241,11 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         } else {
             startForeground(4109, notif)
         }
+    }
+
+    private fun getStatusBarHeight(): Int {
+        val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (resId > 0) resources.getDimensionPixelSize(resId) else dp(32)
     }
 
     private fun attachOverlayIfPermitted() {
@@ -250,12 +267,14 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(6)
+            // Sit cleanly below the status bar / punch-hole so system bar doesn't swallow taps
+            y = getStatusBarHeight() + dp(4)
         }
         val view = DynamicIslandView(this)
         layoutParams = lp
         islandView = view
         runCatching { wm.addView(view, lp) }
+            .onFailure { Log.e(TAG, "addView failed", it) }
     }
 
     private fun detachOverlay() {
@@ -308,15 +327,29 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
+                    Log.w(TAG, "SpeechRecognizer onError=$error isWakePass=$isWakePass")
                     if (isWakePass) {
                         if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
-                            scheduleWakeListening(1500L)
+                            val backoff = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2200L else 1500L
+                            scheduleWakeListening(backoff)
                         }
                     } else {
-                        transitionTo(IslandState.IDLE, "OneCore", "")
-                        if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
-                            scheduleWakeListening(1200L)
+                        val msg = when (error) {
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Allow Mic permission"
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Mic busy, tap again"
+                            SpeechRecognizer.ERROR_AUDIO -> "Mic in use by another app"
+                            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error"
+                            else -> "Didn't catch that"
                         }
+                        transitionTo(IslandState.SPEAKING, "Voice", msg)
+                        mainHandler.postDelayed({
+                            if (currentState == IslandState.SPEAKING) {
+                                transitionTo(IslandState.IDLE, "OneCore", "")
+                                if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                                    scheduleWakeListening(1200L)
+                                }
+                            }
+                        }, 1600L)
                     }
                 }
 
@@ -676,40 +709,16 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
         }
 
-        private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                when (currentState) {
-                    IslandState.IDLE -> startListening(isWakePass = false)
-                    IslandState.LISTENING -> {
-                        stopListening()
-                        transitionTo(IslandState.IDLE, "OneCore", "")
-                    }
-                    IslandState.SPEAKING -> {
-                        tts?.stop()
-                        if (e.x > animWidth * 0.72f) {
-                            openMainApp()
-                        }
-                        transitionTo(IslandState.IDLE, "OneCore", "")
-                    }
-                    IslandState.THINKING -> {
-                        transitionTo(IslandState.IDLE, "OneCore", "")
-                    }
-                    IslandState.MENU -> {
-                        val third = animWidth / 3f
-                        when {
-                            e.x < third -> startListening(isWakePass = false)
-                            e.x < third * 2f -> {
-                                openMainApp()
-                                transitionTo(IslandState.IDLE, "OneCore", "")
-                            }
-                            else -> DynamicIslandPrefs.stopService(this@DynamicIslandService)
-                        }
-                    }
-                }
-                return true
-            }
+        private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var startLpX = 0
+        private var startLpY = 0
+        private var isDragging = false
 
+        private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
             override fun onLongPress(e: MotionEvent) {
+                if (isDragging) return
                 if (currentState == IslandState.MENU) {
                     transitionTo(IslandState.IDLE, "OneCore", "")
                 } else {
@@ -718,12 +727,75 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
         })
 
+        private fun handleTap(e: MotionEvent) {
+            Log.d(TAG, "Island tapped in state=$currentState x=${e.x}")
+            when (currentState) {
+                IslandState.IDLE -> startListening(isWakePass = false)
+                IslandState.LISTENING -> {
+                    stopListening()
+                    transitionTo(IslandState.IDLE, "OneCore", "")
+                }
+                IslandState.SPEAKING -> {
+                    tts?.stop()
+                    if (e.x > animWidth * 0.72f) {
+                        openMainApp()
+                    }
+                    transitionTo(IslandState.IDLE, "OneCore", "")
+                }
+                IslandState.THINKING -> {
+                    transitionTo(IslandState.IDLE, "OneCore", "")
+                }
+                IslandState.MENU -> {
+                    val third = animWidth / 3f
+                    when {
+                        e.x < third -> startListening(isWakePass = false)
+                        e.x < third * 2f -> {
+                            openMainApp()
+                            transitionTo(IslandState.IDLE, "OneCore", "")
+                        }
+                        else -> DynamicIslandPrefs.stopService(this@DynamicIslandService)
+                    }
+                }
+            }
+        }
+
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             setMeasuredDimension(animWidth.toInt().coerceAtLeast(1), animHeight.toInt().coerceAtLeast(1))
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+            gestureDetector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startLpX = layoutParams?.x ?: 0
+                    startLpY = layoutParams?.y ?: 0
+                    isDragging = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                        isDragging = true
+                        val lp = layoutParams
+                        if (lp != null) {
+                            lp.x = startLpX + dx.toInt()
+                            lp.y = (startLpY + dy.toInt()).coerceAtLeast(dp(4))
+                            runCatching { windowManager?.updateViewLayout(this, lp) }
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!isDragging) {
+                        handleTap(event)
+                    }
+                    return true
+                }
+            }
+            return super.onTouchEvent(event)
         }
 
         fun animateToState(state: IslandState) {
@@ -837,5 +909,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 canvas.drawLine(x, centerY - halfH, x, centerY + halfH, wavePaint)
             }
         }
+    }
+
+    companion object {
+        private const val TAG = "DynamicIsland"
+        const val ACTION_LISTEN_NOW = "ai.onecore.action.DYNAMIC_ISLAND_LISTEN"
     }
 }

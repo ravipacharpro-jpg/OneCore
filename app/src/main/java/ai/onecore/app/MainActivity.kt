@@ -26,11 +26,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        runCatching { MobileAds.initialize(this) {} }
+        runCatching {
+            MobileAds.setRequestConfiguration(
+                RequestConfiguration.Builder()
+                    .setTestDeviceIds(listOf("967D06531A025103D88B14DA24D43CAE"))
+                    .build()
+            )
+            MobileAds.initialize(this) {}
+        }
         enableEdgeToEdge()
         setContent {
             val vault = remember { VaultRepository(applicationContext) }
