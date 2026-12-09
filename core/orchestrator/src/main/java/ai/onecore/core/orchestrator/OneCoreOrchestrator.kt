@@ -959,6 +959,7 @@ class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : Agent
                     put("CURL_CA_BUNDLE", certPath)
                     put("NODE_EXTRA_CA_CERTS", certPath)
                     put("PATH", "${b.homeDir.absolutePath}/.npm-global/bin:${b.prefixDir.absolutePath}/bin:/system/bin")
+                    put("TERMUX_VERSION", "0.118.0")
                 }
             }
             val proc = pb.start()

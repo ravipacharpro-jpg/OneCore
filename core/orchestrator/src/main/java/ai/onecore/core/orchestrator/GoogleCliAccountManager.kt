@@ -134,6 +134,14 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 "${caFlag}$npmCmd config set prefix \"${bridge.homeDir.absolutePath}/.npm-global\" && $npmCmd install -g @google/gemini-cli",
             )
             if (npmRes.first != 0) error("Failed to install @google/gemini-cli: ${npmRes.second.takeLast(300)}")
+            // Ensure xdg-open / termux-open-url shims inside onecore-usr/bin print OAuth URLs cleanly
+            listOf("xdg-open", "termux-open-url").forEach { shimName ->
+                val shim = File(bridge.prefixDir, "bin/$shimName")
+                if (!shim.exists()) {
+                    shim.writeText("#!${bash}\necho \"\$1\"\n")
+                    shim.setExecutable(true, false)
+                }
+            }
             findGeminiBinary() ?: error("gemini binary not found after install")
         }
     }
@@ -162,6 +170,13 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
 
             onStatus("Starting Google OAuth login...")
             val bash = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
+            listOf("xdg-open", "termux-open-url").forEach { shimName ->
+                val shim = File(bridge.prefixDir, "bin/$shimName")
+                if (!shim.exists()) {
+                    shim.writeText("#!${bash}\necho \"\$1\"\n")
+                    shim.setExecutable(true, false)
+                }
+            }
             val cmd = if (geminiBin.name.endsWith(".js")) {
                 "\"${File(bridge.prefixDir, "bin/node").absolutePath}\" \"${geminiBin.absolutePath}\" -p \"ping\""
             } else {
@@ -180,6 +195,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     put("CURL_CA_BUNDLE", certPath)
                     put("NODE_EXTRA_CA_CERTS", certPath)
                     put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
+                    put("TERMUX_VERSION", "0.118.0")
                     put("NO_BROWSER", "true")
                 }
             }
@@ -242,6 +258,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 put("CURL_CA_BUNDLE", certPath)
                 put("NODE_EXTRA_CA_CERTS", certPath)
                 put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
+                put("TERMUX_VERSION", "0.118.0")
             }
         }
         val proc = pb.start()
