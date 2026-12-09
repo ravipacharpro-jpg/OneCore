@@ -37,10 +37,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
       - name: Upload OneCore APK
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: onecore-release-apk
           path: app/build/outputs/apk/release/*.apk
+          retention-days: 1
       - name: Publish Rolling Latest Release
         if: github.ref == 'refs/heads/main'
         env:
@@ -56,4 +58,19 @@ jobs:
             gh release upload latest "$APK" --repo "$TARGET_REPO" --clobber
           else
             gh release create latest "$APK" --repo "$TARGET_REPO" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES" --latest
+          fi
+      - name: Publish Preview Release (TunTun-AI)
+        if: github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          MSG=$(git log -1 --pretty=%s)
+          NOTES="Preview build ($SHORT_SHA): $MSG"
+          if gh release view preview >/dev/null 2>&1; then
+            gh release edit preview --title "TunTun Preview ($SHORT_SHA)" --notes "$NOTES"
+            gh release upload preview "$APK" --clobber
+          else
+            gh release create preview "$APK" --title "TunTun Preview ($SHORT_SHA)" --notes "$NOTES" --prerelease
           fi
