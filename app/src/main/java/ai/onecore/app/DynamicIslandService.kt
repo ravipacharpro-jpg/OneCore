@@ -418,6 +418,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
         }
         if (!isWakePass) {
             transitionTo(IslandState.LISTENING, "Listening...", "Speak now")
@@ -543,6 +546,36 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 }
                 return
             }
+            lower.contains("slide") || lower.contains("move") || lower.contains("idhar") || lower.contains("udhar") ||
+                lower.contains("left") || lower.contains("right") || lower.contains("baaye") || lower.contains("daaye") ||
+                lower.contains("upar") || lower.contains("neeche") || lower.contains("niche") || lower.contains("center") ||
+                lower.contains("side") || lower.contains("hato") -> {
+                val dm = resources.displayMetrics
+                val lp = layoutParams
+                val viewW = islandView?.width ?: dp(62)
+                val viewH = islandView?.height ?: dp(46)
+                val curX = lp?.x ?: (dm.widthPixels / 2 - viewW / 2)
+                val curY = lp?.y ?: dp(44)
+                val targetX = when {
+                    lower.contains("left") || lower.contains("baaye") || lower.contains("baye") -> dp(12)
+                    lower.contains("right") || lower.contains("daaye") || lower.contains("daye") -> (dm.widthPixels - viewW - dp(12)).coerceAtLeast(12)
+                    lower.contains("center") || lower.contains("bich") || lower.contains("beech") -> (dm.widthPixels - viewW) / 2
+                    curX < dm.widthPixels / 2 -> (dm.widthPixels - viewW - dp(12)).coerceAtLeast(12)
+                    else -> dp(12)
+                }
+                val targetY = when {
+                    lower.contains("upar") || lower.contains("top") -> dp(44)
+                    lower.contains("neeche") || lower.contains("niche") || lower.contains("bottom") -> (dm.heightPixels - viewH - dp(120)).coerceAtLeast(dp(44))
+                    lower.contains("center") || lower.contains("bich") || lower.contains("beech") -> (dm.heightPixels - viewH) / 2
+                    else -> curY
+                }
+                slideCharacterTo(targetX, targetY)
+                transitionTo(IslandState.IDLE, "TunTun", "")
+                if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+                    scheduleWakeListening(700L)
+                }
+                return
+            }
         }
 
         // 2. Explicit Agent / Chat forwarding commands -> dispatch to OneCore Agent
@@ -627,7 +660,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             prompt = voiceInstruction,
             manifest = manifest,
             selectedModel = null,
-            reasoningLevel = "Auto",
+            reasoningLevel = "Low",
             agentMode = "build",
             existingSessionId = voiceSessionId,
             tokenProvider = { provider -> vault.getToken(provider) },
@@ -653,6 +686,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     put("text", "Reply concisely in 1-2 short sentences suitable for voice readout in the user's language: $prompt")
                 }))
             }))
+            put("generationConfig", JSONObject().apply {
+                put("maxOutputTokens", 120)
+                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            })
         }
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -792,6 +829,33 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         outFile
     }.getOrNull()
 
+    private var slideAnimator: ValueAnimator? = null
+
+    private fun slideCharacterTo(targetX: Int, targetY: Int, durationMs: Long = 520L) {
+        val lp = layoutParams ?: return
+        val wm = windowManager ?: return
+        val view = islandView ?: return
+        val startX = lp.x
+        val startY = lp.y
+        slideAnimator?.cancel()
+        slideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = OvershootInterpolator(0.85f)
+            addUpdateListener { va ->
+                val f = va.animatedFraction
+                val nx = (startX + (targetX - startX) * f).toInt()
+                val ny = (startY + (targetY - startY) * f).toInt()
+                val dx = (nx - lp.x).toFloat()
+                val dy = (ny - lp.y).toFloat()
+                lp.x = nx
+                lp.y = ny
+                view.pushGlideTrail(-dx * 0.8f, -dy * 0.8f)
+                runCatching { wm.updateViewLayout(view, lp) }
+            }
+            start()
+        }
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun dpF(v: Float): Float = v * resources.displayMetrics.density
 
@@ -837,6 +901,12 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         private var gazeOffsetX = 0f
         private var gazeOffsetY = 0f
         private val ghostTrail = ArrayDeque<Pair<Float, Float>>(5)
+
+        fun pushGlideTrail(dx: Float, dy: Float) {
+            if (ghostTrail.size >= 4) ghostTrail.removeFirst()
+            ghostTrail.addLast(dx.coerceIn(-dpF(14f), dpF(14f)) to dy.coerceIn(-dpF(10f), dpF(10f)))
+            invalidate()
+        }
 
         private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE

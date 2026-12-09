@@ -45,7 +45,7 @@ object DynamicIslandPrefs {
     }
 
     fun isHandsFreeWakeWord(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_HANDS_FREE, false)
+        prefs(context).getBoolean(KEY_HANDS_FREE, true)
 
     fun setHandsFreeWakeWord(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_HANDS_FREE, enabled).apply()
