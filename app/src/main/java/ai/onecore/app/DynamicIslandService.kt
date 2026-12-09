@@ -49,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -337,6 +338,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             speak("Speech recognition is not available on this device.")
             return
         }
+        mainHandler.removeCallbacks(wakeRunnable)
+        val wasListening = speechRecognizer != null
         runCatching {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
@@ -344,7 +347,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = null
         mainHandler.postDelayed({
             launchSpeechRecognizer(isWakePass)
-        }, 120L)
+        }, if (!isWakePass && wasListening) 260L else 120L)
     }
 
     private fun launchSpeechRecognizer(isWakePass: Boolean) {
@@ -442,14 +445,35 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         if (isWakePass) {
             val wake = DynamicIslandPrefs.getWakeWord(this).lowercase()
             val lower = spoken.lowercase()
-            val idx = lower.indexOf(wake)
-            if (idx < 0) {
+            val wakeAliases = listOf(
+                wake,
+                "hey tuntun",
+                "hey tun tun",
+                "tuntun",
+                "tun tun",
+                "हे टुनटुन",
+                "हे टुन टुन",
+                "टुनटुन",
+                "टुन टुन",
+            ).distinct().filter { it.isNotBlank() }
+
+            var matchedIdx = -1
+            var matchedLen = 0
+            for (alias in wakeAliases) {
+                val i = lower.indexOf(alias)
+                if (i >= 0) {
+                    matchedIdx = i
+                    matchedLen = alias.length
+                    break
+                }
+            }
+            if (matchedIdx < 0) {
                 if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
-                    scheduleWakeListening(900L)
+                    scheduleWakeListening(700L)
                 }
                 return
             }
-            val remainder = spoken.substring(idx + wake.length).trim(' ', ',', '.')
+            val remainder = spoken.substring(matchedIdx + matchedLen).trim(' ', ',', '.', '?', '!')
             if (remainder.isBlank()) {
                 transitionTo(IslandState.LISTENING, "Yes?", "Listening...")
                 speak("Haan, boliye?", utteranceId = "wake_ack")
@@ -473,7 +497,15 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 mainHandler.postDelayed({ DynamicIslandPrefs.stopService(this) }, 1400L)
                 return
             }
-            lower.contains("open app") || lower.contains("onecore kholo") || lower.contains("app kholo") -> {
+            lower.contains("who are you") || lower.contains("tum kaun") || lower.contains("tu kaun") ||
+                lower.contains("aap kaun") || lower.contains("your name") || lower.contains("tumhara naam") ||
+                lower.contains("tera naam") -> {
+                val intro = "Main TunTun hoon, aapka voice AI assistant!"
+                transitionTo(IslandState.SPEAKING, "TunTun", intro)
+                speak(intro)
+                return
+            }
+            lower.contains("open app") || lower.contains("onecore kholo") || lower.contains("tuntun kholo") || lower.contains("app kholo") -> {
                 openMainApp()
                 transitionTo(IslandState.SPEAKING, "Opening TunTun", command)
                 speak("TunTun open kar raha hoon.")
@@ -593,13 +625,17 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
         // 3. Conversational AI response (via configured API or built-in OpenCode engine) — stays inside Dynamic Island!
         serviceScope.launch {
-            val reply = withContext(Dispatchers.IO) { queryAvailableApi(command) }
+            val reply = withContext(Dispatchers.IO) {
+                withTimeoutOrNull(20_000L) { queryAvailableApi(command) }
+            }
+            Log.d(TAG, "Voice AI reply len=${reply?.length ?: 0}")
             if (!reply.isNullOrBlank()) {
-                transitionTo(IslandState.SPEAKING, "TunTun AI", reply)
+                transitionTo(IslandState.SPEAKING, "TunTun", reply)
                 speak(reply)
             } else {
-                transitionTo(IslandState.SPEAKING, "TunTun AI", "Engine start ho raha hai, ek second baad phir bolein.")
-                speak("Engine abhi ready ho raha hai, ek second baad phir try karein.")
+                val fallback = "Abhi jawab nahi mil paya, ek second baad phir try karein."
+                transitionTo(IslandState.SPEAKING, "TunTun", fallback)
+                speak(fallback)
             }
         }
     }
@@ -654,7 +690,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         val manifest = vault.manifest.value
         val adapter = OpenCodeAdapter(bridge)
         val voiceInstruction =
-            "[VOICE ASSISTANT MODE: Reply naturally and concisely in 1-2 short sentences in the user's language (Hindi/Hinglish/English) suitable for voice readout. Do NOT run tools or edit files unless explicitly asked.]\n\n$prompt"
+            "[VOICE ASSISTANT MODE: You are TunTun, a friendly AI voice assistant. Reply naturally and concisely in 1-2 short sentences in the user's language (Hindi/Hinglish/English) suitable for voice readout. Do NOT run tools or edit files unless explicitly asked.]\n\n$prompt"
         var finalReply: String? = null
         adapter.runPrompt(
             prompt = voiceInstruction,
@@ -801,10 +837,35 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     }
 
     private fun speakViaLocalTts(text: String, utteranceId: String) {
-        if (!ttsReady) return
+        if (!ttsReady || tts == null) {
+            Log.w(TAG, "TTS not ready when speaking: $text")
+            mainHandler.postDelayed({
+                if (utteranceId == "wake_ack") {
+                    awaitingCommandAfterWake = true
+                    startListening(isWakePass = false)
+                } else if (currentState == IslandState.SPEAKING) {
+                    transitionTo(IslandState.IDLE, "TunTun", "")
+                    if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+                        scheduleWakeListening(1000L)
+                    }
+                }
+            }, 1400L)
+            return
+        }
         applyVoicePreferences()
         val params = Bundle()
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        val res = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+        if (res != TextToSpeech.SUCCESS) {
+            Log.w(TAG, "tts.speak failed res=$res")
+            mainHandler.postDelayed({
+                if (currentState == IslandState.SPEAKING) {
+                    transitionTo(IslandState.IDLE, "TunTun", "")
+                    if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+                        scheduleWakeListening(1000L)
+                    }
+                }
+            }, 1200L)
+        }
     }
 
     private fun synthesizeOpenAiSpeech(apiKey: String, voice: String, text: String): java.io.File? = runCatching {

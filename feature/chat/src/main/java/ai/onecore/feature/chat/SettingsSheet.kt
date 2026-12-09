@@ -684,6 +684,8 @@ fun SettingsSheet(
                         )
                     }
 
+                    var wakeWordSaved by remember { mutableStateOf(false) }
+                    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -691,20 +693,30 @@ fun SettingsSheet(
                     ) {
                         OutlinedTextField(
                             value = wakeWordDraft,
-                            onValueChange = { wakeWordDraft = it },
+                            onValueChange = {
+                                wakeWordDraft = it
+                                wakeWordSaved = false
+                            },
                             label = { Text("Custom Wake Word") },
                             placeholder = { Text("Hey TunTun") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
+                        FilledTonalButton(
                             onClick = {
                                 DynamicIslandPrefs.setWakeWord(context, wakeWordDraft)
                                 wakeWordDraft = DynamicIslandPrefs.getWakeWord(context)
                                 DynamicIslandPrefs.refreshService(context)
+                                wakeWordSaved = true
+                                focusManager.clearFocus()
+                                android.widget.Toast.makeText(
+                                    context,
+                                    "Wake word saved: $wakeWordDraft",
+                                    android.widget.Toast.LENGTH_SHORT,
+                                ).show()
                             },
                         ) {
-                            Text("Save")
+                            Text(if (wakeWordSaved) "Saved" else "Save")
                         }
                     }
 

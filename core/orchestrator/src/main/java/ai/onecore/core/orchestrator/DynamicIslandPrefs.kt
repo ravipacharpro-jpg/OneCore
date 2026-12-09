@@ -35,9 +35,14 @@ object DynamicIslandPrefs {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    fun getWakeWord(context: Context): String =
-        prefs(context).getString(KEY_WAKE_WORD, "Hey TunTun")?.takeIf { it.isNotBlank() }
-            ?: "Hey TunTun"
+    fun getWakeWord(context: Context): String {
+        val raw = prefs(context).getString(KEY_WAKE_WORD, "Hey TunTun")?.trim().orEmpty()
+        if (raw.isBlank() || raw.equals("Hey OneCore", ignoreCase = true) || raw.equals("OneCore", ignoreCase = true)) {
+            prefs(context).edit().putString(KEY_WAKE_WORD, "Hey TunTun").apply()
+            return "Hey TunTun"
+        }
+        return raw
+    }
 
     fun setWakeWord(context: Context, wakeWord: String) {
         val cleaned = wakeWord.trim().ifBlank { "Hey TunTun" }
