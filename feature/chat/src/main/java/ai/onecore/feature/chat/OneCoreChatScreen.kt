@@ -1254,8 +1254,32 @@ fun OneCoreChatScreen(
                     val openCodeState = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state
                         ?: ModuleInstallState.NotInstalled
                     val coreReady = openCodeState is ModuleInstallState.Installed
+                    var cloudPortalInChat by remember { mutableStateOf<AgentKind?>(null) }
+                    var cloudAcctTick by remember { mutableStateOf(0) }
+                    val isCloudSignedIn = remember(activeAgent, cloudAcctTick) {
+                        activeAgent.isCloudAgent() &&
+                            CloudAgentAccountStore.listAccounts(context, activeAgent.name.lowercase()).isNotEmpty()
+                    }
+                    cloudPortalInChat?.let { portalAgent ->
+                        CloudAgentWebDialog(
+                            kind = portalAgent,
+                            initialUrl = cloudUrlForAgent(portalAgent),
+                            adUnitId = admobNativeUnitId.ifBlank { "211784580" },
+                            onDismiss = {
+                                cloudPortalInChat = null
+                                cloudAcctTick++
+                            },
+                        )
+                    }
                     EmptyWorkspaceState(
+                        activeAgent = activeAgent,
                         activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
+                        isCloudSignedIn = isCloudSignedIn,
+                        onDirectSignIn = {
+                            launchDirectBrowserSignIn(context, activeAgent)
+                            cloudAcctTick++
+                        },
+                        onOpenCloudUi = { cloudPortalInChat = activeAgent },
                         showSetupBanner = !coreReady,
                         linuxState = linuxState,
                         openCodeState = openCodeState,
@@ -2608,7 +2632,11 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 
 @Composable
 private fun EmptyWorkspaceState(
+    activeAgent: AgentKind = AgentKind.OPENCODE,
     activeAgentName: String = AgentKind.OPENCODE.displayName,
+    isCloudSignedIn: Boolean = false,
+    onDirectSignIn: () -> Unit = {},
+    onOpenCloudUi: () -> Unit = {},
     showSetupBanner: Boolean,
     linuxState: ModuleInstallState,
     openCodeState: ModuleInstallState,
@@ -2651,6 +2679,72 @@ private fun EmptyWorkspaceState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(22.dp))
+
+        if (activeAgent.isCloudAgent()) {
+            Surface(
+                shape = OneCoreTokens.Radii.Card,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = if (isCloudSignedIn) {
+                            "$activeAgentName Cloud Ready"
+                        } else {
+                            "Sign in to $activeAgentName"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (isCloudSignedIn) {
+                            "Open $activeAgentName Cloud UI with TunTun theme, Device Tools & Start.io ads, or switch Gmail."
+                        } else {
+                            "Tap below to open your browser and pick your Gmail account in 1 tap (no password typing)."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (!isCloudSignedIn) {
+                            Button(
+                                onClick = onDirectSignIn,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(if (activeAgent == AgentKind.DEEPSEEK) "Sign up / Login" else "Sign in with Google", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onOpenCloudUi,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Open Cloud UI", maxLines = 1)
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenCloudUi,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Open Cloud UI", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onDirectSignIn,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Switch Account", maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
 
         Row(
             modifier = Modifier

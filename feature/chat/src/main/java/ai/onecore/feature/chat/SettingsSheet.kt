@@ -1768,24 +1768,21 @@ private fun AiAgentsSection(
         onSwitchAccount = { acct ->
             CloudAgentAccountStore.switchAccount(context, "ai_studio", acct)
             accountStoreTick++
-            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
+            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
         },
         onAddAccount = {
             val label = "Google Account ${aiStudioAccounts.size + 1}"
             CloudAgentAccountStore.addOrSelectAccount(context, "ai_studio", label)
             accountStoreTick++
-            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
+            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
         },
         primaryLabel = "Open Cloud UI",
         primaryEnabled = true,
         onPrimaryClick = { activeCloudPortal = AgentKind.AI_STUDIO to cloudUrlForAgent(AgentKind.AI_STUDIO) },
         secondaryLabel = "Sign in with Google",
         onSecondaryClick = {
-            if (aiStudioAccounts.isEmpty()) {
-                CloudAgentAccountStore.addOrSelectAccount(context, "ai_studio", "Google Account 1")
-                accountStoreTick++
-            }
-            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
+            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
+            accountStoreTick++
         },
         tertiaryLabel = if (geminiConnected) "API Key ✓" else "Use in Chat (API Key)",
         onTertiaryClick = {
@@ -1809,24 +1806,21 @@ private fun AiAgentsSection(
         onSwitchAccount = { acct ->
             CloudAgentAccountStore.switchAccount(context, "codex", acct)
             accountStoreTick++
-            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+            launchDirectBrowserSignIn(context, AgentKind.CODEX)
         },
         onAddAccount = {
             val label = "Google Account ${codexAccounts.size + 1}"
             CloudAgentAccountStore.addOrSelectAccount(context, "codex", label)
             accountStoreTick++
-            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+            launchDirectBrowserSignIn(context, AgentKind.CODEX)
         },
         primaryLabel = "Open Cloud UI",
         primaryEnabled = true,
         onPrimaryClick = { activeCloudPortal = AgentKind.CODEX to cloudUrlForAgent(AgentKind.CODEX) },
         secondaryLabel = "Sign in with Google",
         onSecondaryClick = {
-            if (codexAccounts.isEmpty()) {
-                CloudAgentAccountStore.addOrSelectAccount(context, "codex", "Google Account 1")
-                accountStoreTick++
-            }
-            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+            launchDirectBrowserSignIn(context, AgentKind.CODEX)
+            accountStoreTick++
         },
         tertiaryLabel = if (openAiConnected) "Use in Chat" else "OpenAI API Key",
         onTertiaryClick = {
@@ -1846,24 +1840,21 @@ private fun AiAgentsSection(
         onSwitchAccount = { acct ->
             CloudAgentAccountStore.switchAccount(context, "antigravity", acct)
             accountStoreTick++
-            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+            launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY)
         },
         onAddAccount = {
             val label = "Google Account ${agyAccounts.size + 1}"
             CloudAgentAccountStore.addOrSelectAccount(context, "antigravity", label)
             accountStoreTick++
-            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+            launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY)
         },
         primaryLabel = "Open Cloud UI",
         primaryEnabled = true,
         onPrimaryClick = { activeCloudPortal = AgentKind.ANTIGRAVITY to cloudUrlForAgent(AgentKind.ANTIGRAVITY) },
         secondaryLabel = "Sign in with Google",
         onSecondaryClick = {
-            if (agyAccounts.isEmpty()) {
-                CloudAgentAccountStore.addOrSelectAccount(context, "antigravity", "Google Account 1")
-                accountStoreTick++
-            }
-            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+            launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY)
+            accountStoreTick++
         },
         tertiaryLabel = "Use in Chat",
         onTertiaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
@@ -1881,24 +1872,21 @@ private fun AiAgentsSection(
         onSwitchAccount = { acct ->
             CloudAgentAccountStore.switchAccount(context, "deepseek", acct)
             accountStoreTick++
-            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
         },
         onAddAccount = {
             val label = "DeepSeek Account ${deepSeekAccounts.size + 1}"
             CloudAgentAccountStore.addOrSelectAccount(context, "deepseek", label)
             accountStoreTick++
-            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
         },
         primaryLabel = "Open Cloud UI",
         primaryEnabled = true,
         onPrimaryClick = { activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK) },
         secondaryLabel = "Login / Multi-Account",
         onSecondaryClick = {
-            if (deepSeekAccounts.isEmpty()) {
-                CloudAgentAccountStore.addOrSelectAccount(context, "deepseek", "DeepSeek Account 1")
-                accountStoreTick++
-            }
-            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
+            accountStoreTick++
         },
         tertiaryLabel = "Use in Chat",
         onTertiaryClick = { onSelectAgent(AgentKind.DEEPSEEK) },
@@ -1916,24 +1904,21 @@ private fun AiAgentsSection(
         onSwitchAccount = { acct ->
             CloudAgentAccountStore.switchAccount(context, "gemini_web", acct)
             accountStoreTick++
-            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
         },
         onAddAccount = {
             val label = "Google Account ${geminiWebAccounts.size + 1}"
             CloudAgentAccountStore.addOrSelectAccount(context, "gemini_web", label)
             accountStoreTick++
-            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
         },
         primaryLabel = "Open Cloud UI",
         primaryEnabled = true,
         onPrimaryClick = { activeCloudPortal = AgentKind.GEMINI_WEB to cloudUrlForAgent(AgentKind.GEMINI_WEB) },
         secondaryLabel = "Sign in with Google",
         onSecondaryClick = {
-            if (geminiWebAccounts.isEmpty()) {
-                CloudAgentAccountStore.addOrSelectAccount(context, "gemini_web", "Google Account 1")
-                accountStoreTick++
-            }
-            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
+            accountStoreTick++
         },
         tertiaryLabel = "Use in Chat",
         onTertiaryClick = { onSelectAgent(AgentKind.GEMINI_WEB) },

@@ -6,7 +6,9 @@ import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.vault.VaultRepository
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -115,6 +117,15 @@ internal object CloudAgentAccountStore {
     }
 }
 
+internal fun AgentKind.isCloudAgent(): Boolean = when (this) {
+    AgentKind.AI_STUDIO,
+    AgentKind.CODEX,
+    AgentKind.ANTIGRAVITY,
+    AgentKind.DEEPSEEK,
+    AgentKind.GEMINI_WEB -> true
+    else -> false
+}
+
 internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
     AgentKind.AI_STUDIO -> "https://aistudio.google.com/"
     AgentKind.CODEX -> "https://chatgpt.com/codex"
@@ -125,8 +136,32 @@ internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
 }
 
 internal fun googleSignInUrlForAgent(kind: AgentKind): String {
-    val target = cloudUrlForAgent(kind)
-    return "https://accounts.google.com/AccountChooser?continue=${android.net.Uri.encode(target)}"
+    val target = when (kind) {
+        AgentKind.ANTIGRAVITY -> "https://antigravity.google/"
+        else -> cloudUrlForAgent(kind)
+    }
+    return "https://accounts.google.com/AccountChooser?continue=${Uri.encode(target)}"
+}
+
+/**
+ * Opens the system browser (Chrome) directly for 1-tap Gmail selection, matching AntiGem.
+ */
+internal fun launchDirectBrowserSignIn(context: Context, kind: AgentKind) {
+    val agentKey = kind.name.lowercase()
+    if (CloudAgentAccountStore.listAccounts(context, agentKey).isEmpty()) {
+        CloudAgentAccountStore.addOrSelectAccount(context, agentKey, "Google Account 1")
+    }
+    val url = when (kind) {
+        AgentKind.DEEPSEEK -> "https://chat.deepseek.com/"
+        else -> googleSignInUrlForAgent(kind)
+    }
+    runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }
 }
 
 /**
@@ -305,7 +340,7 @@ internal fun CloudAgentWebDialog(
                                         showAccountMenu = false
                                         CloudAgentAccountStore.switchAccount(context, agentKey, acct)
                                         activeAccount = acct
-                                        webViewRef?.loadUrl(googleSignInUrlForAgent(kind))
+                                        launchDirectBrowserSignIn(context, kind)
                                     },
                                 )
                             }
@@ -318,7 +353,7 @@ internal fun CloudAgentWebDialog(
                                     CloudAgentAccountStore.addOrSelectAccount(context, agentKey, nextLabel)
                                     accounts = CloudAgentAccountStore.listAccounts(context, agentKey)
                                     activeAccount = CloudAgentAccountStore.activeAccount(context, agentKey)
-                                    webViewRef?.loadUrl(googleSignInUrlForAgent(kind))
+                                    launchDirectBrowserSignIn(context, kind)
                                 },
                             )
                         }
