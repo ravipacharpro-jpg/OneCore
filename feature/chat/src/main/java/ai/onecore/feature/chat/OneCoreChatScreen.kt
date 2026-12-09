@@ -2699,7 +2699,7 @@ private fun EmptyWorkspaceState(
             Spacer(modifier = Modifier.height(16.dp))
             val linuxReady = linuxState is ModuleInstallState.Installed
             val activeState = if (!linuxReady) linuxState else openCodeState
-            val isInstalling = activeState is ModuleInstallState.Installing
+            val isInstalling = activeState is ModuleInstallState.Downloading || activeState is ModuleInstallState.Installing
             val isFailed = activeState is ModuleInstallState.Failed
             val stepTitle = when {
                 !linuxReady && isInstalling -> "Installing Linux Environment..."
@@ -2709,13 +2709,15 @@ private fun EmptyWorkspaceState(
                 isFailed -> "Retry OpenCode Install"
                 else -> "2. Install OpenCode"
             }
-            val stepSubtitle = when {
-                !linuxReady && activeState is ModuleInstallState.Installing -> "${activeState.progressPct}% · ${activeState.detail}"
-                !linuxReady && activeState is ModuleInstallState.Failed -> activeState.reason
-                !linuxReady -> "Required isolated sandbox runtime (~first-time setup)"
-                activeState is ModuleInstallState.Installing -> "${activeState.progressPct}% · ${activeState.detail}"
-                activeState is ModuleInstallState.Failed -> activeState.reason
-                else -> "Linux is ready — tap to install OpenCode AI engine"
+            val stepSubtitle = when (activeState) {
+                is ModuleInstallState.Downloading -> "${(activeState.progress * 100).toInt()}% · Downloading..."
+                is ModuleInstallState.Installing -> "Extracting & configuring..."
+                is ModuleInstallState.Failed -> activeState.reason
+                else -> if (!linuxReady) {
+                    "Required isolated sandbox runtime (~first-time setup)"
+                } else {
+                    "Linux is ready — tap to install OpenCode AI engine"
+                }
             }
             Surface(
                 onClick = {
@@ -2757,9 +2759,15 @@ private fun EmptyWorkspaceState(
                             )
                         }
                     }
-                    if (activeState is ModuleInstallState.Installing) {
+                    if (activeState is ModuleInstallState.Downloading) {
                         LinearProgressIndicator(
-                            progress = { (activeState.progressPct / 100f).coerceIn(0f, 1f) },
+                            progress = { activeState.progress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(OneCoreTokens.Radii.Pill),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surface,
+                        )
+                    } else if (activeState is ModuleInstallState.Installing) {
+                        LinearProgressIndicator(
                             modifier = Modifier.fillMaxWidth().height(4.dp).clip(OneCoreTokens.Radii.Pill),
                             color = MaterialTheme.colorScheme.primary,
                             trackColor = MaterialTheme.colorScheme.surface,
