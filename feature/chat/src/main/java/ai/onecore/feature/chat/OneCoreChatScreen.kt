@@ -309,19 +309,52 @@ fun OneCoreChatScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        val savedId = uiPrefs.getString("sel_model_id", null)
-        val savedPid = uiPrefs.getString("sel_model_provider", null)
-        val savedName = uiPrefs.getString("sel_model_name", null)
-        if (!savedId.isNullOrBlank() && !savedPid.isNullOrBlank() && !savedName.isNullOrBlank()) {
-            selectedModel = ModelOption(
-                providerId = savedPid,
-                modelId = savedId,
-                displayName = savedName,
-                isFree = uiPrefs.getBoolean("sel_model_free", true),
-                supportsReasoning = uiPrefs.getBoolean("sel_model_reason", false),
-            )
+    fun restoreOpenCodeModel(): ModelOption? {
+        val savedPid = uiPrefs.getString("sel_model_provider", null) ?: return null
+        if (savedPid.startsWith("custom:")) return null
+        val savedId = uiPrefs.getString("sel_model_id", null) ?: return null
+        val savedName = uiPrefs.getString("sel_model_name", null) ?: savedId
+        return ModelOption(
+            providerId = savedPid,
+            modelId = savedId,
+            displayName = savedName,
+            isFree = uiPrefs.getBoolean("sel_model_free", true),
+            supportsReasoning = uiPrefs.getBoolean("sel_model_reason", false),
+        )
+    }
+
+    fun switchAgent(kind: AgentKind, custom: CustomAgentProfile?) {
+        val activeRunId = activeRemoteSessionId
+        activeRemoteSessionId = null
+        activeRunJob?.cancel()
+        activeRunJob = null
+        orchestrator.abortSession(activeRunId)
+        isRunning = false
+        streamingText = ""
+        displayedStreamText = ""
+        imageGenProgress = null
+        liveSteps.clear()
+
+        if (activeCustomAgent?.id != custom?.id || (custom == null && activeAgent != kind)) {
+            activeCustomAgent = custom
+            activeAgent = kind
+            messages.clear()
+            currentSessionId = resolvedHistoryRepo.newSessionId()
+            chatRemoteSessionId = null
+            selectedModel = if (custom != null) {
+                val m = custom.defaultModel.ifBlank { custom.models.firstOrNull().orEmpty() }
+                if (m.isNotBlank()) ModelOption("custom:${custom.id}", m, m, isFree = true, supportsReasoning = false) else null
+            } else {
+                restoreOpenCodeModel()
+            }
+            if (custom == null && availableModels.isEmpty()) {
+                loadModels()
+            }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        selectedModel = restoreOpenCodeModel()
         reasoningLevel = uiPrefs.getString("reasoning_level", "Auto") ?: "Auto"
         agentMode = uiPrefs.getString("agent_mode", "build") ?: "build"
 
@@ -849,14 +882,7 @@ fun OneCoreChatScreen(
                                 icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                                 selected = activeCustomAgent == null && kind == activeAgent,
                                 onClick = {
-                                    if (activeCustomAgent != null || activeAgent != kind) {
-                                        activeCustomAgent = null
-                                        activeAgent = kind
-                                        messages.clear()
-                                        liveSteps.clear()
-                                        currentSessionId = resolvedHistoryRepo.newSessionId()
-                                        chatRemoteSessionId = null
-                                    }
+                                    switchAgent(kind, null)
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch { drawerState.close() }
                                 },
@@ -868,14 +894,7 @@ fun OneCoreChatScreen(
                                 icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                                 selected = activeCustomAgent?.id == custom.id,
                                 onClick = {
-                                    if (activeCustomAgent?.id != custom.id) {
-                                        activeCustomAgent = custom
-                                        activeAgent = AgentKind.CUSTOM
-                                        messages.clear()
-                                        liveSteps.clear()
-                                        currentSessionId = resolvedHistoryRepo.newSessionId()
-                                        chatRemoteSessionId = null
-                                    }
+                                    switchAgent(AgentKind.CUSTOM, custom)
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch { drawerState.close() }
                                 },
@@ -1487,7 +1506,7 @@ fun OneCoreChatScreen(
         val pickerSelected = if (activeCustomAgent != null) {
             selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent?.id}" } ?: customModels.firstOrNull()
         } else {
-            selectedModel
+            selectedModel?.takeIf { !it.providerId.startsWith("custom:") }
         }
         ModelPickerSheet(
             models = pickerModels,
@@ -1501,7 +1520,7 @@ fun OneCoreChatScreen(
             },
             onSelect = { model, shouldClose ->
                 selectedModel = model
-                if (model != null) {
+                if (model != null && activeCustomAgent == null && !model.providerId.startsWith("custom:")) {
                     val allowed = when {
                         model.variants.isNotEmpty() -> listOf("Auto") + model.variants
                         model.supportsReasoning -> listOf("Auto", "Low", "Medium", "High")
@@ -1670,7 +1689,7 @@ private fun OneCoreTopBar(
                                     selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
                                         ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
                                 } else {
-                                    selectedModel?.displayName ?: "Big Pickle (Default)"
+                                    selectedModel?.takeIf { !it.providerId.startsWith("custom:") }?.displayName ?: "Big Pickle (Default)"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
