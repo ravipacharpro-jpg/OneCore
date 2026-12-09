@@ -3,32 +3,30 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer dark obsidian squircle head -->
-    <path
-        android:fillColor="#080B0F"
-        android:strokeColor="#3A4758"
-        android:strokeWidth="1.6"
-        android:pathData="M34,26 L74,26 C81.7,26 88,32.3 88,40 L88,68 C88,75.7 81.7,82 74,82 L34,82 C26.3,82 20,75.7 20,68 L20,40 C20,32.3 26.3,26 34,26 Z" />
-    <!-- Inner Dynamic Island visor -->
-    <path
-        android:fillColor="#040507"
-        android:strokeColor="#5CE09A"
-        android:strokeAlpha="0.55"
-        android:strokeWidth="1.2"
-        android:pathData="M36,36 L72,36 C81.9,36 86,44.1 86,54 C86,63.9 81.9,72 72,72 L36,72 C26.1,72 22,63.9 22,54 C22,44.1 26.1,36 36,36 Z" />
-    <!-- Left expressive eye -->
+    <!-- Subtle mint ambient glow at bottom -->
     <path
         android:fillColor="#5CE09A"
-        android:pathData="M43,43 C45.8,43 48,45.2 48,48 L48,60 C48,62.8 45.8,65 43,65 C40.2,65 38,62.8 38,60 L38,48 C38,45.2 40.2,43 43,43 Z" />
-    <!-- Right expressive eye -->
+        android:fillAlpha="0.16"
+        android:pathData="M24,84 C24,70 37,62 54,62 C71,62 84,70 84,84 C84,96 71,102 54,102 C37,102 24,96 24,84 Z" />
+    <!-- Chubby TunTun squircle character body -->
     <path
-        android:fillColor="#5CE09A"
-        android:pathData="M65,43 C67.8,43 70,45.2 70,48 L70,60 C70,62.8 67.8,65 65,65 C62.2,65 60,62.8 60,60 L60,48 C60,45.2 62.2,43 65,43 Z" />
-    <!-- Eye specular highlights -->
+        android:fillColor="#F5FCF8"
+        android:pathData="M54,32 C68,32 79,35.5 81,46 C82.5,53.5 82.5,56.5 81,64 C79,74.5 68,78 54,78 C40,78 29,74.5 27,64 C25.5,56.5 25.5,53.5 27,46 C29,35.5 40,32 54,32 Z" />
+    <!-- Left dark eye -->
     <path
-        android:fillColor="#E9FFF4"
-        android:pathData="M41.2,46.2 A1.8,1.8 0 1,1 41.19,46.2 Z" />
+        android:fillColor="#0D1114"
+        android:pathData="M45.5,52.5 A4.2,4.6 0 1,1 45.49,52.5 Z" />
+    <!-- Right dark eye -->
     <path
-        android:fillColor="#E9FFF4"
-        android:pathData="M63.2,46.2 A1.8,1.8 0 1,1 63.19,46.2 Z" />
+        android:fillColor="#0D1114"
+        android:pathData="M62.5,52.5 A4.2,4.6 0 1,1 62.49,52.5 Z" />
+    <!-- Specular eye highlights -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.9"
+        android:pathData="M44.1,54.2 A1.1,1.1 0 1,1 44.09,54.2 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillAlpha="0.9"
+        android:pathData="M61.1,54.2 A1.1,1.1 0 1,1 61.09,54.2 Z" />
 </vector>
