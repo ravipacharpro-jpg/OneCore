@@ -44,15 +44,16 @@ jobs:
       - name: Publish Rolling Latest Release
         if: github.ref == 'refs/heads/main'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN != '' && secrets.RELEASE_PUSH_TOKEN || github.token }}
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           SHORT_SHA=$(git rev-parse --short HEAD)
           MSG=$(git log -1 --pretty=%s)
           NOTES="Latest main build ($SHORT_SHA): $MSG"
-          if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES"
-            gh release upload latest "$APK" --clobber
+          TARGET_REPO="ravipacharpro-jpg/TunTun"
+          if gh release view latest --repo "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release edit latest --repo "$TARGET_REPO" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES"
+            gh release upload latest "$APK" --repo "$TARGET_REPO" --clobber
           else
-            gh release create latest "$APK" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES" --latest
+            gh release create latest "$APK" --repo "$TARGET_REPO" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES" --latest
           fi
