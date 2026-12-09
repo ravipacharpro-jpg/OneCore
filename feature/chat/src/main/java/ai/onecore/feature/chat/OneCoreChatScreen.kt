@@ -76,11 +76,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -675,6 +677,13 @@ fun OneCoreChatScreen(
         }
     }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(imeBottomPx) {
+        if (imeBottomPx > 0 && messages.isNotEmpty() && !listState.isScrollInProgress) {
+            listState.scrollToItem(messages.size - 1, 100_000)
+        }
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty() && !listState.isScrollInProgress) {
             val info = listState.layoutInfo
@@ -1087,6 +1096,7 @@ fun OneCoreChatScreen(
                         NativeAdCard(
                             adUnitId = admobNativeUnitId,
                             promptKey = "$currentSessionId:${messages.size}",
+                            topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
                         )
                     }
                     OneCoreComposer(

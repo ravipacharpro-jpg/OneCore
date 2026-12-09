@@ -1,6 +1,8 @@
 package ai.onecore.feature.chat
 
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -16,14 +18,17 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,11 +55,20 @@ import kotlinx.coroutines.delay
 internal fun NativeAdCard(
     adUnitId: String,
     promptKey: String,
+    topicHint: String = "",
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     var loadedAd by remember { mutableStateOf<NativeAd?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
+    var elapsedSec by remember(promptKey) { mutableIntStateOf(0) }
+
+    LaunchedEffect(promptKey) {
+        while (true) {
+            delay(1_000L)
+            elapsedSec++
+        }
+    }
 
     // Policy-safe rotation: reload on new prompt/task or every 60s during long tasks
     LaunchedEffect(promptKey) {
@@ -96,7 +110,8 @@ internal fun NativeAdCard(
         }
     }
 
-    val ad = loadedAd ?: return
+    val ad = loadedAd
+    val timerLabel = String.format("%d:%02d", elapsedSec / 60, elapsedSec % 60)
     val surfaceColor = MaterialTheme.colorScheme.surfaceVariant.toArgb()
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -125,7 +140,27 @@ internal fun NativeAdCard(
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            AndroidView(
+            if (ad == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Sponsored · Processing task...",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = timerLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            } else {
+                AndroidView(
                 modifier = Modifier.fillMaxWidth(),
                 factory = { ctx ->
                     val density = ctx.resources.displayMetrics.density
@@ -236,6 +271,38 @@ internal fun NativeAdCard(
                     adView.setNativeAd(ad)
                 },
             )
+            }
+            val suggestions = remember(topicHint) { matchContextualResources(topicHint) }
+            if (suggestions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    suggestions.take(3).forEach { (label, url) ->
+                        Surface(
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, borderColor),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = primaryColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -251,4 +318,28 @@ internal fun NativeAdCard(
             }
         }
     }
+}
+
+private fun matchContextualResources(hint: String): List<Pair<String, String>> {
+    val q = hint.lowercase()
+    if (q.isBlank()) return emptyList()
+    val out = mutableListOf<Pair<String, String>>()
+    if (q.contains("host") || q.contains("deploy") || q.contains("server") || q.contains("bot") || q.contains("telegram") || q.contains("free")) {
+        out.add("Render Free" to "https://render.com")
+        out.add("Vercel" to "https://vercel.com")
+        out.add("Railway" to "https://railway.app")
+    }
+    if (q.contains("vps") || q.contains("cloud") || q.contains("linux") || q.contains("docker")) {
+        out.add("DigitalOcean" to "https://www.digitalocean.com")
+        out.add("Cloudflare" to "https://www.cloudflare.com")
+    }
+    if (q.contains("domain") || q.contains("site") || q.contains("web")) {
+        out.add("Cloudflare DNS" to "https://dash.cloudflare.com")
+        out.add("Hostinger" to "https://www.hostinger.com")
+    }
+    if (q.contains("api") || q.contains("ai") || q.contains("model") || q.contains("gemini") || q.contains("key")) {
+        out.add("OpenRouter" to "https://openrouter.ai")
+        out.add("Google AI Studio" to "https://aistudio.google.com")
+    }
+    return out.distinctBy { it.first }
 }
