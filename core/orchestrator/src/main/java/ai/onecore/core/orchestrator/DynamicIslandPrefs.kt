@@ -16,6 +16,7 @@ object DynamicIslandPrefs {
     private const val KEY_VOICE_GENDER = "dynamic_island_voice_gender"
     private const val KEY_VOICE_PRESET = "dynamic_island_voice_preset"
     private const val KEY_API_PROVIDER = "dynamic_island_api_provider"
+    private const val KEY_GLOBAL_CONTEXT = "global_context_enabled"
 
     const val ACTION_START = "ai.onecore.action.DYNAMIC_ISLAND_START"
     const val ACTION_STOP = "ai.onecore.action.DYNAMIC_ISLAND_STOP"
@@ -27,6 +28,13 @@ object DynamicIslandPrefs {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isGlobalContextEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_GLOBAL_CONTEXT, false)
+
+    fun setGlobalContextEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_GLOBAL_CONTEXT, enabled).apply()
+    }
 
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, false)

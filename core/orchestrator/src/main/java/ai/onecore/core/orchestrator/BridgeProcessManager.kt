@@ -19,6 +19,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class BridgeProcessManager(private val context: Context) {
+    val appContext: Context = context.applicationContext
     companion object {
         const val BRIDGE_PORT = 1250
         const val HUB_PORT = 1251

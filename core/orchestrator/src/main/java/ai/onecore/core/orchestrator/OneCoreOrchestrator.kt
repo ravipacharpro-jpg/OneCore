@@ -379,6 +379,17 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             append("- Phone & ADB Toolkit: When Wireless ADB is connected, you can directly inspect & control the phone in Build mode: `adb shell screencap -p /sdcard/Download/onecore_screen.png` (screen capture), `adb logcat -d -t 150` (crash/app logs), `adb shell pm list packages` / `adb install -r <apk>`, and `adb shell dumpsys activity top`. If ADB is not connected yet and a task needs device control, tell the user to pair once in Settings -> Wireless Debugging (ADB).\n")
             append("- Agent Provisioning (ONLY on explicit user request — NEVER auto-install unrequested agents): If the user asks what agents you can set up or explicitly asks you to install/setup an agent, suggest/install into an isolated directory `${bridge.homeDir.absolutePath}/.onecore-agents/<id>`, verify it runs (`--version` or `--help`) before registering, and write it to `${bridge.homeDir.absolutePath}/.config/onecore/agents.json` (JSON array with keys `id`, `displayName`, `subtitle`, `command`, `homeDir`, `authCommand`, `modelFlag`, `defaultModel`, `models`). Supported ready setups: Codex (`@openai/codex`), Claude Code (`@anthropic-ai/claude-code`), Hermes Agent (`NousResearch/hermes-agent`), OpenClaw 2.0 (`openclaw`), and Gemini CLI (`@google/gemini-cli`). TunTun automatically shows registered agents in the Drawer and Modules with isolated chat history, shared GitHub token, and unified top-bar model/login controls.\n")
             append("- MCP Servers (Global across TunTun): $mcpSummary\n")
+            if (DynamicIslandPrefs.isGlobalContextEnabled(bridge.appContext)) {
+                val recentTopics = runCatching {
+                    ChatHistoryRepository(bridge.appContext).loadSessions()
+                        .take(5)
+                        .mapNotNull { it.title.trim().takeIf { t -> t.isNotBlank() } }
+                        .distinct()
+                }.getOrDefault(emptyList())
+                if (recentTopics.isNotEmpty()) {
+                    append("- Global Context (Opt-in ON): Recent chat topics: ${recentTopics.joinToString(" | ")}\n")
+                }
+            }
             append("]")
         }
     }
