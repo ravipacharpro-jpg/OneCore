@@ -3,11 +3,13 @@ package ai.onecore.feature.chat
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.BridgeProcessManager
+import ai.onecore.core.vault.VaultRepository
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -56,6 +58,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import org.json.JSONArray
+import java.io.File
 
 /**
  * Stores multiple signed-in account labels per cloud agent (AI Studio, Codex, Antigravity).
@@ -121,6 +124,53 @@ internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
 internal fun googleSignInUrlForAgent(kind: AgentKind): String {
     val target = cloudUrlForAgent(kind)
     return "https://accounts.google.com/AccountChooser?continue=${android.net.Uri.encode(target)}"
+}
+
+/**
+ * Exposes TunTun's local workspace files, ADB, and GitHub connection to the Cloud WebView.
+ */
+private class TunTunDeviceBridge(private val context: Context) {
+    private val bridge by lazy { BridgeProcessManager(context) }
+
+    @JavascriptInterface
+    fun workspacePath(): String = bridge.workspaceDir.absolutePath
+
+    @JavascriptInterface
+    fun listFiles(relPath: String): String = runCatching {
+        val dir = if (relPath.isBlank()) bridge.workspaceDir else File(bridge.workspaceDir, relPath)
+        dir.listFiles()?.take(100)?.joinToString("\n") {
+            if (it.isDirectory) "${it.name}/" else it.name
+        }.orEmpty()
+    }.getOrDefault("")
+
+    @JavascriptInterface
+    fun readFile(relPath: String): String = runCatching {
+        val f = File(relPath).let { if (it.isAbsolute) it else File(bridge.workspaceDir, relPath) }
+        if (f.exists()) f.readText().take(16_000) else ""
+    }.getOrDefault("")
+
+    @JavascriptInterface
+    fun runShell(command: String): String = runCatching {
+        val shellBin = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
+        val ghToken = runCatching { VaultRepository(context).getToken("github") }.getOrNull()
+        val pb = ProcessBuilder(shellBin, "-c", command).apply {
+            directory(bridge.workspaceDir)
+            redirectErrorStream(true)
+            environment().apply {
+                put("HOME", bridge.homeDir.absolutePath)
+                put("PREFIX", bridge.prefixDir.absolutePath)
+                put("PATH", "${bridge.prefixDir.absolutePath}/bin:${getenv("PATH").orEmpty()}")
+                if (!ghToken.isNullOrBlank()) {
+                    put("GITHUB_TOKEN", ghToken)
+                    put("GH_TOKEN", ghToken)
+                }
+            }
+        }
+        val proc = pb.start()
+        val out = proc.inputStream.bufferedReader().use { it.readText() }
+        proc.waitFor()
+        out.take(12_000)
+    }.getOrElse { it.message.orEmpty() }
 }
 
 /**
@@ -304,6 +354,7 @@ internal fun CloudAgentWebDialog(
                         settings.loadWithOverviewMode = true
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                        addJavascriptInterface(TunTunDeviceBridge(ctx.applicationContext), "TunTunBridge")
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress

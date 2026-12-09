@@ -334,9 +334,13 @@ internal fun NativeAdCard(
                                                 bannerFailed = true
                                             }
 
-                                            override fun onImpression(view: View?) {}
+                                            override fun onImpression(view: View?) {
+                                                android.util.Log.i("NativeAdCard", "Start.io banner impression recorded")
+                                            }
 
-                                            override fun onClick(view: View?) {}
+                                            override fun onClick(view: View?) {
+                                                android.util.Log.i("NativeAdCard", "Start.io banner click recorded")
+                                            }
                                         },
                                     )
                                     val density = ctx.resources.displayMetrics.density

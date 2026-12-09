@@ -1,6 +1,7 @@
 package ai.onecore.core.orchestrator
 
 import ai.onecore.core.vault.CapabilityManifest
+import ai.onecore.core.vault.VaultRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -53,41 +55,187 @@ class AiStudioAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
         val result = runCatching {
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$rawModel:generateContent?key=$apiKey")
+            val workspaceRoot = bridge?.workspaceDir?.absolutePath ?: "/sdcard"
+            val ghToken = bridge?.let { runCatching { VaultRepository(it.appContext).getToken("github") }.getOrNull() }
+                ?: tokenProvider("github")
             val sysPrompt = buildString {
                 append("You are Google AI Studio inside TunTun Android app. ")
+                append("You have local device tools (run_shell, read_file, write_file, list_files) rooted at `$workspaceRoot` with access to phone files, ADB (`adb`), and GitHub (`gh` / `GITHUB_TOKEN`). ")
+                if (!ghToken.isNullOrBlank()) append("GitHub token is connected. ")
                 if (bridge != null && DynamicIslandPrefs.isGlobalContextEnabled(bridge.appContext)) {
                     val topics = ChatHistoryRepository(bridge.appContext).sessions.value
                         .take(5).mapNotNull { it.title.trim().takeIf { t -> t.isNotBlank() } }.distinct()
                     if (topics.isNotEmpty()) append("Recent topics: ${topics.joinToString(" | ")}. ")
                 }
-                append("Reply clearly and concisely.")
+                append("Use tools when the user asks to inspect files, run ADB, or interact with GitHub. Reply clearly and concisely.")
             }
-            val body = JSONObject().apply {
-                put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt))))
-                put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+
+            val toolsDecl = JSONArray().put(
+                JSONObject().put(
+                    "functionDeclarations",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("name", "run_shell")
+                                .put("description", "Run a shell, adb, or git/gh command in the TunTun workspace.")
+                                .put(
+                                    "parameters",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put("properties", JSONObject().put("command", JSONObject().put("type", "STRING")))
+                                        .put("required", JSONArray().put("command")),
+                                ),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("name", "read_file")
+                                .put("description", "Read a file from the phone or workspace.")
+                                .put(
+                                    "parameters",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put("properties", JSONObject().put("path", JSONObject().put("type", "STRING")))
+                                        .put("required", JSONArray().put("path")),
+                                ),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("name", "write_file")
+                                .put("description", "Write text content to a file in the phone or workspace.")
+                                .put(
+                                    "parameters",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put(
+                                            "properties",
+                                            JSONObject()
+                                                .put("path", JSONObject().put("type", "STRING"))
+                                                .put("content", JSONObject().put("type", "STRING")),
+                                        )
+                                        .put("required", JSONArray().put("path").put("content")),
+                                ),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("name", "list_files")
+                                .put("description", "List files in a directory.")
+                                .put(
+                                    "parameters",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put("properties", JSONObject().put("path", JSONObject().put("type", "STRING")))
+                                        .put("required", JSONArray().put("path")),
+                                ),
+                        ),
+                ),
+            )
+
+            val contents = JSONArray().put(
+                JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))),
+            )
+
+            fun resolveLocalFile(rawPath: String): File {
+                val f = File(rawPath)
+                return if (f.isAbsolute) f else File(workspaceRoot, rawPath)
             }
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 45_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
+
+            fun execLocalTool(name: String, args: JSONObject): String = runCatching {
+                when (name) {
+                    "read_file" -> {
+                        val f = resolveLocalFile(args.optString("path"))
+                        if (!f.exists()) "File not found: ${f.absolutePath}" else f.readText().take(16_000)
+                    }
+                    "write_file" -> {
+                        val f = resolveLocalFile(args.optString("path"))
+                        f.parentFile?.mkdirs()
+                        f.writeText(args.optString("content"))
+                        "Wrote ${f.length()} bytes to ${f.absolutePath}"
+                    }
+                    "list_files" -> {
+                        val f = resolveLocalFile(args.optString("path").ifBlank { "." })
+                        if (!f.exists()) "Not found: ${f.absolutePath}"
+                        else f.listFiles()?.take(100)?.joinToString("\n") {
+                            if (it.isDirectory) "${it.name}/" else "${it.name} (${it.length()}B)"
+                        }.orEmpty().ifBlank { "(empty)" }
+                    }
+                    "run_shell" -> {
+                        val cmd = args.optString("command")
+                        val shellBin = bridge?.let { File(it.prefixDir, "bin/bash").takeIf { b -> b.exists() }?.absolutePath } ?: "/system/bin/sh"
+                        val pb = ProcessBuilder(shellBin, "-c", cmd).apply {
+                            directory(File(workspaceRoot).takeIf { it.exists() })
+                            redirectErrorStream(true)
+                            environment().apply {
+                                bridge?.let { b ->
+                                    put("HOME", b.homeDir.absolutePath)
+                                    put("PREFIX", b.prefixDir.absolutePath)
+                                    put("PATH", "${b.prefixDir.absolutePath}/bin:${getenv("PATH").orEmpty()}")
+                                }
+                                if (!ghToken.isNullOrBlank()) {
+                                    put("GITHUB_TOKEN", ghToken)
+                                    put("GH_TOKEN", ghToken)
+                                }
+                            }
+                        }
+                        val proc = pb.start()
+                        val out = proc.inputStream.bufferedReader().use { it.readText() }
+                        val exit = proc.waitFor()
+                        "exit=$exit\n${out.take(12_000)}"
+                    }
+                    else -> "Unknown tool: $name"
+                }
+            }.getOrElse { "Tool error: ${it.message}" }
+
+            var finalText = ""
+            for (turn in 0 until 6) {
+                val body = JSONObject().apply {
+                    put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sysPrompt))))
+                    put("contents", contents)
+                    if (bridge != null) put("tools", toolsDecl)
+                }
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 45_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                }
+                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) error("HTTP $code: ${resp.take(300)}")
+                val json = JSONObject(resp)
+                val modelContent = json.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")
+                val parts = modelContent?.optJSONArray("parts") ?: JSONArray()
+                val calls = mutableListOf<JSONObject>()
+                val texts = mutableListOf<String>()
+                for (i in 0 until parts.length()) {
+                    val p = parts.optJSONObject(i) ?: continue
+                    if (p.has("functionCall")) calls.add(p.getJSONObject("functionCall"))
+                    p.optString("text").takeIf { it.isNotBlank() }?.let { texts.add(it) }
+                }
+                if (calls.isEmpty()) {
+                    finalText = texts.joinToString("\n").trim()
+                    break
+                }
+                contents.put(modelContent)
+                val fnRespParts = JSONArray()
+                for (fc in calls) {
+                    val fnName = fc.optString("name")
+                    val fnArgs = fc.optJSONObject("args") ?: JSONObject()
+                    val toolOut = execLocalTool(fnName, fnArgs)
+                    fnRespParts.put(
+                        JSONObject().put(
+                            "functionResponse",
+                            JSONObject()
+                                .put("name", fnName)
+                                .put("response", JSONObject().put("result", toolOut)),
+                        ),
+                    )
+                }
+                contents.put(JSONObject().put("role", "user").put("parts", fnRespParts))
             }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val resp = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (code !in 200..299) error("HTTP $code: ${resp.take(300)}")
-            val json = JSONObject(resp)
-            json.optJSONArray("candidates")
-                ?.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?.optJSONObject(0)
-                ?.optString("text")
-                ?.trim()
-                .orEmpty()
-                .ifBlank { "Empty response from Google AI Studio." }
+            finalText.ifBlank { "Empty response from Google AI Studio." }
         }
 
         result.fold(
