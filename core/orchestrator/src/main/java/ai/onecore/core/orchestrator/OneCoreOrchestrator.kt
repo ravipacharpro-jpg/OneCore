@@ -381,7 +381,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             append("- MCP Servers (Global across TunTun): $mcpSummary\n")
             if (DynamicIslandPrefs.isGlobalContextEnabled(bridge.appContext)) {
                 val recentTopics = runCatching {
-                    ChatHistoryRepository(bridge.appContext).loadSessions()
+                    ChatHistoryRepository(bridge.appContext).sessions.value
                         .take(5)
                         .mapNotNull { it.title.trim().takeIf { t -> t.isNotBlank() } }
                         .distinct()
