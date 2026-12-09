@@ -220,6 +220,11 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                     idx++
                 }
                 if (tableRows.isNotEmpty()) {
+                    val colCount = tableRows.maxOf { it.size }.coerceAtLeast(1)
+                    val colWidths = List(colCount) { cIdx ->
+                        val maxChars = tableRows.maxOf { row -> row.getOrNull(cIdx)?.length ?: 0 }
+                        (maxChars * 7.2f + 22f).coerceIn(76f, 210f).dp
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = Color(0xFF0D0F13),
@@ -231,16 +236,20 @@ private fun OpenCodeRichTextBlock(text: String, textColor: Color) {
                                 Row(
                                     modifier = Modifier
                                         .background(if (rIdx == 0) OneCoreTokens.Colors.Mint.copy(alpha = 0.12f) else Color.Transparent)
-                                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                                 ) {
-                                    row.forEach { cell ->
+                                    for (cIdx in 0 until colCount) {
+                                        val cell = row.getOrNull(cIdx).orEmpty()
                                         Text(
                                             text = formatInlineMarkdown(cell, textColor, rich = true),
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontWeight = if (rIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
                                             ),
                                             color = textColor,
+                                            modifier = Modifier
+                                                .width(colWidths[cIdx])
+                                                .padding(end = 10.dp),
                                         )
                                     }
                                 }

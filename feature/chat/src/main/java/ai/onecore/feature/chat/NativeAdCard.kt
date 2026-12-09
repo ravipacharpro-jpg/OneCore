@@ -415,27 +415,43 @@ private fun fetchFavicon(domain: String): ImageBitmap? = runCatching {
 private fun buildContextualPool(hint: String): List<ContextualResourceItem> {
     val q = hint.lowercase()
     val hostingPool = listOf(
-        ContextualResourceItem("R", "render.com", "Render — Free Cloud Hosting", "Deploy bots, APIs & web services", "https://render.com"),
+        ContextualResourceItem("R", "render.com", "Render — Cloud Hosting", "Deploy bots, APIs & web services", "https://render.com"),
         ContextualResourceItem("W", "railway.app", "Railway — Instant Cloud", "24/7 bots, workers & Postgres", "https://railway.app"),
         ContextualResourceItem("F", "fly.io", "Fly.io — Global Edge VMs", "Run Docker & bots close to users", "https://fly.io"),
         ContextualResourceItem("V", "vercel.com", "Vercel — Frontend & APIs", "Zero-config instant deployments", "https://vercel.com"),
         ContextualResourceItem("N", "netlify.com", "Netlify — Modern Web Cloud", "Git push to global edge CDN", "https://www.netlify.com"),
+        ContextualResourceItem("K", "koyeb.com", "Koyeb — Serverless MicroVMs", "Global edge containers & bots", "https://www.koyeb.com"),
+        ContextualResourceItem("D", "deno.com", "Deno Deploy — Edge JS/TS", "Zero-config webhook & bot runtime", "https://deno.com/deploy"),
+        ContextualResourceItem("Z", "zeabur.com", "Zeabur — 1-Click Cloud", "Deploy full-stack apps & bots fast", "https://zeabur.com"),
+        ContextualResourceItem("O", "northflank.com", "Northflank — Dev Containers", "Scalable microservices & CI/CD", "https://northflank.com"),
+        ContextualResourceItem("C", "coolify.io", "Coolify — Self-Host PaaS", "Open-source Heroku & Vercel alt", "https://coolify.io"),
     )
     val vpsPool = listOf(
         ContextualResourceItem("D", "digitalocean.com", "DigitalOcean — Cloud VPS", "Fast Linux droplets & containers", "https://www.digitalocean.com"),
         ContextualResourceItem("H", "hetzner.com", "Hetzner Cloud — NVMe VPS", "High-performance European servers", "https://www.hetzner.com/cloud"),
         ContextualResourceItem("C", "cloudflare.com", "Cloudflare — Edge & Tunnels", "Free SSL, DNS & Zero Trust", "https://www.cloudflare.com"),
+        ContextualResourceItem("V", "vultr.com", "Vultr — Global Cloud GPU/VPS", "32+ locations & bare metal", "https://www.vultr.com"),
+        ContextualResourceItem("L", "linode.com", "Akamai Linode — Cloud Linux", "Reliable developer VMs & K8s", "https://www.linode.com"),
+        ContextualResourceItem("N", "ngrok.com", "ngrok — Instant Secure Tunnels", "Expose localhost webhooks fast", "https://ngrok.com"),
     )
     val dbPool = listOf(
         ContextualResourceItem("S", "supabase.com", "Supabase — Open Postgres", "Auth, realtime DB & edge functions", "https://supabase.com"),
         ContextualResourceItem("F", "firebase.google.com", "Firebase — App Backend", "Realtime DB, Auth & Cloud Messaging", "https://firebase.google.com"),
         ContextualResourceItem("M", "mongodb.com", "MongoDB Atlas — Cloud DB", "Free-tier NoSQL clusters", "https://www.mongodb.com"),
         ContextualResourceItem("N", "neon.tech", "Neon — Serverless Postgres", "Instant branching & free tier", "https://neon.tech"),
+        ContextualResourceItem("T", "turso.tech", "Turso — Edge SQLite DB", "Ultra-low latency libSQL replicas", "https://turso.tech"),
+        ContextualResourceItem("U", "upstash.com", "Upstash — Serverless Redis", "Per-request Redis, Kafka & QStash", "https://upstash.com"),
+        ContextualResourceItem("C", "convex.dev", "Convex — Reactive Backend", "TypeScript realtime DB & functions", "https://www.convex.dev"),
+        ContextualResourceItem("A", "appwrite.io", "Appwrite — Open BaaS", "Auth, databases, storage & functions", "https://appwrite.io"),
+        ContextualResourceItem("Q", "qdrant.tech", "Qdrant — Vector Database", "High-speed semantic & RAG search", "https://qdrant.tech"),
+        ContextualResourceItem("P", "pinecone.io", "Pinecone — Vector Cloud", "Managed embeddings & RAG index", "https://www.pinecone.io"),
     )
     val domainPool = listOf(
         ContextualResourceItem("C", "cloudflare.com", "Cloudflare Registrar", "At-cost domains & free DNS", "https://www.cloudflare.com"),
         ContextualResourceItem("H", "hostinger.com", "Hostinger — Web & Domains", "Affordable domains & hosting", "https://www.hostinger.com"),
         ContextualResourceItem("N", "namecheap.com", "Namecheap — Domain Names", "Fast domain search & SSL", "https://www.namecheap.com"),
+        ContextualResourceItem("P", "porkbun.com", "Porkbun — Low-Cost Domains", "Clean UI, free WHOIS & SSL", "https://porkbun.com"),
+        ContextualResourceItem("B", "bunny.net", "Bunny.net — Global Edge CDN", "Fast storage, DNS & video stream", "https://bunny.net"),
     )
     val aiApiPool = listOf(
         ContextualResourceItem("O", "openrouter.ai", "OpenRouter — Unified AI API", "300+ models via one API key", "https://openrouter.ai"),
@@ -443,8 +459,21 @@ private fun buildContextualPool(hint: String): List<ContextualResourceItem> {
         ContextualResourceItem("A", "console.anthropic.com", "Anthropic — Claude API", "High-reasoning coding & agent APIs", "https://console.anthropic.com"),
         ContextualResourceItem("P", "platform.openai.com", "OpenAI — GPT & Realtime API", "Speech, vision & reasoning APIs", "https://platform.openai.com"),
         ContextualResourceItem("Q", "groq.com", "Groq Cloud — Ultra-Fast LPU", "Sub-second Llama & Whisper APIs", "https://groq.com"),
+        ContextualResourceItem("D", "platform.deepseek.com", "DeepSeek API — Coding & R1", "Ultra-low-cost reasoning & code", "https://platform.deepseek.com"),
+        ContextualResourceItem("M", "console.mistral.ai", "Mistral AI — La Plateforme", "Fast Codestral & open-weight APIs", "https://console.mistral.ai"),
+        ContextualResourceItem("F", "fireworks.ai", "Fireworks AI — Fast Inference", "Low-latency Llama, Qwen & Flux", "https://fireworks.ai"),
+        ContextualResourceItem("C", "cerebras.ai", "Cerebras Inference — 2000 tok/s", "Wafer-scale instant LLM speeds", "https://cerebras.ai"),
+        ContextualResourceItem("X", "perplexity.ai", "Perplexity Sonar API", "Real-time web-grounded search AI", "https://www.perplexity.ai/hub/blog/introducing-the-sonar-api"),
+        ContextualResourceItem("R", "replicate.com", "Replicate — Run AI Models", "Image, video & audio APIs in 1 line", "https://replicate.com"),
+        ContextualResourceItem("L", "fal.ai", "Fal.ai — Generative Media API", "Fastest Flux image & video inference", "https://fal.ai"),
+        ContextualResourceItem("E", "elevenlabs.io", "ElevenLabs — Voice AI", "Lifelike multilingual TTS & cloning", "https://elevenlabs.io"),
+        ContextualResourceItem("G", "deepgram.com", "Deepgram — Voice & STT API", "Sub-300ms speech-to-text & agent", "https://deepgram.com"),
+        ContextualResourceItem("H", "huggingface.co", "Hugging Face Inference", "Thousands of open AI endpoints", "https://huggingface.co"),
+        ContextualResourceItem("T", "together.ai", "Together AI — Open Models", "Fast open-source inference & fine-tune", "https://www.together.ai"),
+        ContextualResourceItem("M", "modal.com", "Modal — Serverless GPUs", "Run Python & AI workloads in seconds", "https://modal.com"),
+        ContextualResourceItem("R", "runpod.io", "RunPod — Cloud GPU Pods", "Affordable H100/A100 & serverless", "https://www.runpod.io"),
         ContextualResourceItem("C", "cloudflare.com", "Cloudflare Workers AI", "Run serverless AI at the edge", "https://developers.cloudflare.com/workers-ai"),
-        ContextualResourceItem("T", "together.ai", "Together AI — Open Models", "Fast open-source inference API", "https://www.together.ai"),
+        ContextualResourceItem("I", "inngest.com", "Inngest — Durable AI Workflows", "Background agent queues & retries", "https://www.inngest.com"),
     )
 
     val matched = mutableListOf<ContextualResourceItem>()
@@ -454,13 +483,13 @@ private fun buildContextualPool(hint: String): List<ContextualResourceItem> {
     if (listOf("bot", "telegram", "discord", "host", "deploy", "free").any { q.contains(it) }) {
         matched.addAll(hostingPool)
     }
-    if (listOf("vps", "server", "linux", "docker", "ubuntu").any { q.contains(it) }) {
+    if (listOf("vps", "server", "linux", "docker", "ubuntu", "tunnel").any { q.contains(it) }) {
         matched.addAll(vpsPool)
     }
-    if (listOf("db", "database", "firebase", "supabase", "mongo", "sql", "postgres").any { q.contains(it) }) {
+    if (listOf("db", "database", "firebase", "supabase", "mongo", "sql", "postgres", "vector", "rag").any { q.contains(it) }) {
         matched.addAll(dbPool)
     }
-    if (listOf("domain", "site", "web", "dns").any { q.contains(it) }) {
+    if (listOf("domain", "site", "web", "dns", "cdn").any { q.contains(it) }) {
         matched.addAll(domainPool)
     }
     return if (matched.isNotEmpty()) matched.distinctBy { it.title } else aiApiPool

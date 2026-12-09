@@ -857,10 +857,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         fun animateToState(state: IslandState) {
             val (targetW, targetH, targetR) = when (state) {
                 IslandState.IDLE -> Triple(dpF(138f), dpF(34f), dpF(17f))
-                IslandState.LISTENING -> Triple(dpF(296f), dpF(58f), dpF(29f))
-                IslandState.THINKING -> Triple(dpF(280f), dpF(54f), dpF(27f))
-                IslandState.SPEAKING -> Triple(dpF(316f), dpF(84f), dpF(26f))
-                IslandState.MENU -> Triple(dpF(256f), dpF(48f), dpF(24f))
+                IslandState.LISTENING -> Triple(dpF(176f), dpF(40f), dpF(20f))
+                IslandState.THINKING -> Triple(dpF(160f), dpF(38f), dpF(19f))
+                IslandState.SPEAKING -> Triple(dpF(188f), dpF(40f), dpF(20f))
+                IslandState.MENU -> Triple(dpF(248f), dpF(46f), dpF(23f))
             }
             sizeAnimator?.cancel()
             val startW = animWidth
@@ -911,24 +911,19 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     drawMiniBars(canvas, width - dpF(32f), height / 2f, 3, 0.35f)
                 }
                 IslandState.LISTENING -> {
-                    drawWaveBars(canvas, dpF(26f), height / 2f, 5, currentRms.coerceAtLeast(0.25f))
-                    canvas.drawText(statusText, dpF(66f), dpF(24f), titlePaint)
-                    val trimmed = if (subText.length > 34) subText.take(34) + "..." else subText
-                    canvas.drawText(trimmed, dpF(66f), dpF(42f), subPaint)
+                    dotPaint.color = Color.parseColor("#0A84FF")
+                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
+                    drawWaveBars(canvas, width / 2f - dpF(26f), height / 2f, 9, currentRms.coerceAtLeast(0.32f))
                 }
                 IslandState.THINKING -> {
-                    drawWaveBars(canvas, dpF(26f), height / 2f, 4, 0.55f)
-                    canvas.drawText(statusText, dpF(62f), dpF(23f), titlePaint)
-                    val trimmed = if (subText.length > 32) subText.take(32) + "..." else subText
-                    canvas.drawText(trimmed, dpF(62f), dpF(40f), subPaint)
+                    dotPaint.color = Color.parseColor("#BF5AF2")
+                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
+                    drawWaveBars(canvas, width / 2f - dpF(18f), height / 2f, 7, 0.50f)
                 }
                 IslandState.SPEAKING -> {
-                    drawWaveBars(canvas, dpF(24f), dpF(28f), 4, 0.65f)
-                    canvas.drawText(statusText, dpF(58f), dpF(26f), titlePaint)
-                    val line1 = subText.take(38)
-                    val line2 = if (subText.length > 38) subText.drop(38).take(38) + (if (subText.length > 76) "..." else "") else "Tap to stop · Right to open"
-                    canvas.drawText(line1, dpF(20f), dpF(50f), subPaint)
-                    canvas.drawText(line2, dpF(20f), dpF(68f), subPaint)
+                    dotPaint.color = Color.parseColor("#30D158")
+                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
+                    drawWaveBars(canvas, width / 2f - dpF(30f), height / 2f, 11, 0.68f)
                 }
                 IslandState.MENU -> {
                     val w = width.toFloat()
