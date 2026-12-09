@@ -4,5 +4,10 @@
     <domain-config cleartextTrafficPermitted="true">
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="true">startappservice.com</domain>
+        <domain includeSubdomains="true">startappexchange.com</domain>
+        <domain includeSubdomains="true">startappnetwork.com</domain>
+        <domain includeSubdomains="true">start.io</domain>
+        <domain includeSubdomains="true">startioexchange.com</domain>
     </domain-config>
 </network-security-config>
