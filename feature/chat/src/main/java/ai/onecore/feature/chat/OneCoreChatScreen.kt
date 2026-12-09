@@ -2113,6 +2113,7 @@ private fun MessageBubble(
     onBreakChat: (() -> Unit)? = null,
 ) {
     var copied by remember { mutableStateOf(false) }
+    var showUserActions by remember(msg.id) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
             delay(1400)
@@ -2129,6 +2130,7 @@ private fun MessageBubble(
         }
         if (msg.isUser) {
             Surface(
+                onClick = { showUserActions = !showUserActions },
                 shape = OneCoreTokens.Radii.Squircle,
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                 modifier = Modifier.widthIn(max = 320.dp),
@@ -2223,9 +2225,14 @@ private fun MessageBubble(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (msg.isUser) {
-                if (onEdit != null) {
+                AnimatedVisibility(visible = showUserActions && onEdit != null) {
                     Row(
-                        modifier = Modifier.clickable { onEdit() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .clickable {
+                                showUserActions = false
+                                onEdit?.invoke()
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
