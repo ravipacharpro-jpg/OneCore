@@ -15,6 +15,7 @@ data class ChatSessionSummary(
     val id: String,
     val title: String,
     val agent: AgentKind,
+    val customAgentId: String? = null,
     val remoteSessionId: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
@@ -71,6 +72,7 @@ class ChatHistoryRepository(context: Context) {
         agent: AgentKind,
         messages: List<ChatMessage>,
         remoteSessionId: String? = null,
+        customAgentId: String? = null,
     ) = withContext(Dispatchers.IO) {
         if (messages.isEmpty()) return@withContext
         val arr = JSONArray()
@@ -105,6 +107,7 @@ class ChatHistoryRepository(context: Context) {
             id = sessionId,
             title = title,
             agent = agent,
+            customAgentId = customAgentId,
             remoteSessionId = remoteSessionId ?: current.getOrNull(existingIdx)?.remoteSessionId,
             updatedAtMs = System.currentTimeMillis(),
         )
@@ -169,6 +172,7 @@ class ChatHistoryRepository(context: Context) {
                             id = o.getString("id"),
                             title = o.optString("title", "Chat"),
                             agent = agent,
+                            customAgentId = o.optString("customAgentId").ifBlank { null },
                             remoteSessionId = o.optString("remoteSessionId").ifBlank { null },
                             updatedAtMs = o.optLong("updatedAtMs", 0L),
                         )
@@ -186,6 +190,7 @@ class ChatHistoryRepository(context: Context) {
                     .put("id", s.id)
                     .put("title", s.title)
                     .put("agent", s.agent.id)
+                    .put("customAgentId", s.customAgentId ?: "")
                     .put("remoteSessionId", s.remoteSessionId ?: "")
                     .put("updatedAtMs", s.updatedAtMs)
             )

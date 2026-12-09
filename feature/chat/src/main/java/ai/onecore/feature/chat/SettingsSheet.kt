@@ -3,6 +3,7 @@ package ai.onecore.feature.chat
 import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.BridgeProcessManager
+import ai.onecore.core.orchestrator.CustomAgentProfile
 import ai.onecore.core.orchestrator.GoogleCliAccount
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
@@ -117,6 +118,8 @@ fun SettingsSheet(
     onGoogleSignIn: () -> Unit = {},
     onSwitchGoogleAccount: (String) -> Unit = {},
     onRemoveGoogleAccount: (String) -> Unit = {},
+    customAgents: List<CustomAgentProfile> = emptyList(),
+    onDeleteCustomAgent: (String) -> Unit = {},
     initialCategory: String? = null,
     onDismiss: () -> Unit,
 ) {
@@ -425,6 +428,46 @@ fun SettingsSheet(
                                     }
                                 } else {
                                     ModuleStateBadge(info = info) { onInstallOrUpdateModule(info.module) }
+                                }
+                            }
+                        }
+                    }
+                    if (customAgents.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Provisioned Agents",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        customAgents.forEach { agent ->
+                            Surface(
+                                shape = OneCoreTokens.Radii.Card,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                        Text(agent.displayName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text(agent.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Surface(
+                                        onClick = { onDeleteCustomAgent(agent.id) },
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                                    ) {
+                                        Text(
+                                            text = "Delete",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
                                 }
                             }
                         }

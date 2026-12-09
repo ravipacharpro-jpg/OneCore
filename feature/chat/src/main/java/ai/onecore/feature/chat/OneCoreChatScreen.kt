@@ -10,6 +10,8 @@ import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
+import ai.onecore.core.orchestrator.CustomAgentManager
+import ai.onecore.core.orchestrator.CustomAgentProfile
 import ai.onecore.core.orchestrator.GoogleCliAccountManager
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
@@ -263,6 +265,9 @@ fun OneCoreChatScreen(
     val googleAccountManager = remember(bridge) { GoogleCliAccountManager(bridge) }
     var googleAccounts by remember { mutableStateOf(googleAccountManager.listAccounts()) }
     var googleLoginStatus by remember { mutableStateOf<String?>(null) }
+    val customAgentManager = remember(bridge) { CustomAgentManager(bridge) }
+    var customAgents by remember { mutableStateOf(customAgentManager.loadAgents()) }
+    var activeCustomAgent by remember { mutableStateOf<CustomAgentProfile?>(null) }
 
     val uiPrefs = remember(context) { context.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE) }
     var chatFontScale by remember { mutableFloatStateOf(uiPrefs.getFloat("font_scale", 1.0f)) }
@@ -586,6 +591,12 @@ fun OneCoreChatScreen(
         }
     }
 
+    LaunchedEffect(isRunning, drawerState.isOpen, showSettingsSheet) {
+        if (!isRunning) {
+            customAgents = customAgentManager.loadAgents()
+        }
+    }
+
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty() && !listState.isScrollInProgress) {
             val info = listState.layoutInfo
@@ -696,14 +707,19 @@ fun OneCoreChatScreen(
         activeRunJob = scope.launch {
             OneCoreAgentService.start(context, "${selectedModel?.displayName ?: "OpenCode"} · ${agentMode.replaceFirstChar { it.uppercase() }}")
             try {
-                resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+                resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList(), customAgentId = activeCustomAgent?.id)
                 val recalled = resolvedHistoryRepo.findRelevantSnippets(promptToAgent, excludeSessionId = sessionIdForRun)
                 val effectivePrompt = if (recalled.isNotEmpty()) {
                     "[Background memory from past chats:\n${recalled.joinToString("\n")}\n]\n\n$promptToAgent"
                 } else {
                     promptToAgent
                 }
-                orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId) { vault.getToken(it) }.collect { event ->
+                val activeFlow = if (activeCustomAgent != null) {
+                    customAgentManager.runPrompt(activeCustomAgent!!, effectivePrompt, selectedModel, agentMode)
+                } else {
+                    orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId) { vault.getToken(it) }
+                }
+                activeFlow.collect { event ->
                     when (event) {
                         is OrchestratorEvent.SessionStarted -> {
                             activeRemoteSessionId = event.sessionId
@@ -734,7 +750,7 @@ fun OneCoreChatScreen(
                             imageGenProgress = null
                             activeRemoteSessionId = null
                             messages.add(event.finalMessage)
-                            resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList())
+                            resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList(), customAgentId = activeCustomAgent?.id)
                             isRunning = false
                         }
                     }
@@ -831,27 +847,61 @@ fun OneCoreChatScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
-                        AgentKind.entries.forEach { kind ->
+                        AgentKind.entries.filter { it != AgentKind.CUSTOM }.forEach { kind ->
                             NavigationDrawerItem(
                                 label = { Text(kind.displayName) },
                                 icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
-                                selected = kind == activeAgent,
+                                selected = activeCustomAgent == null && kind == activeAgent,
                                 onClick = {
-                                    activeAgent = kind
+                                    if (activeCustomAgent != null || activeAgent != kind) {
+                                        activeCustomAgent = null
+                                        activeAgent = kind
+                                        messages.clear()
+                                        liveSteps.clear()
+                                        currentSessionId = resolvedHistoryRepo.newSessionId()
+                                        chatRemoteSessionId = null
+                                    }
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    scope.launch { drawerState.close() }
+                                },
+                            )
+                        }
+                        customAgents.forEach { custom ->
+                            NavigationDrawerItem(
+                                label = { Text(custom.displayName) },
+                                icon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
+                                selected = activeCustomAgent?.id == custom.id,
+                                onClick = {
+                                    if (activeCustomAgent?.id != custom.id) {
+                                        activeCustomAgent = custom
+                                        activeAgent = AgentKind.CUSTOM
+                                        messages.clear()
+                                        liveSteps.clear()
+                                        currentSessionId = resolvedHistoryRepo.newSessionId()
+                                        chatRemoteSessionId = null
+                                    }
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     scope.launch { drawerState.close() }
                                 },
                             )
                         }
 
-                        if (savedSessions.isNotEmpty()) {
+                        val filteredSessions = savedSessions.filter { s ->
+                            val ca = activeCustomAgent
+                            if (ca != null) {
+                                s.agent == AgentKind.CUSTOM && s.customAgentId == ca.id
+                            } else {
+                                s.agent == activeAgent && s.customAgentId == null
+                            }
+                        }
+                        if (filteredSessions.isNotEmpty()) {
                             Text(
                                 text = "History",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
-                            savedSessions.forEach { session ->
+                            filteredSessions.forEach { session ->
                                 NavigationDrawerItem(
                                     label = {
                                         Text(
@@ -870,6 +920,11 @@ fun OneCoreChatScreen(
                                             liveSteps.clear()
                                             currentSessionId = session.id
                                             activeAgent = session.agent
+                                            activeCustomAgent = if (session.customAgentId != null) {
+                                                customAgents.firstOrNull { it.id == session.customAgentId }
+                                            } else {
+                                                null
+                                            }
                                             drawerState.close()
                                         }
                                     },
@@ -912,6 +967,7 @@ fun OneCoreChatScreen(
             topBar = {
                 OneCoreTopBar(
                     activeAgent = activeAgent,
+                    activeCustomAgent = activeCustomAgent,
                     activeGoogleEmail = googleAccounts.firstOrNull { it.isActive }?.email,
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
@@ -928,13 +984,37 @@ fun OneCoreChatScreen(
                     },
                     onOpenModels = {
                         showModelSheet = true
-                        if (activeAgent == AgentKind.OPENCODE) {
+                        if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) {
                             loadModels()
                         }
                     },
                     onOpenGoogleAccounts = {
-                        settingsInitialCategory = "google_accounts"
-                        showSettingsSheet = true
+                        val ca = activeCustomAgent
+                        if (ca != null) {
+                            if (ca.authCommand.isNotBlank()) {
+                                scope.launch {
+                                    android.widget.Toast.makeText(context, "Starting ${ca.displayName} login...", android.widget.Toast.LENGTH_SHORT).show()
+                                    val res = customAgentManager.runLogin(ca) { url ->
+                                        scope.launch {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    res.fold(
+                                        onSuccess = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
+                                        onFailure = { err -> android.widget.Toast.makeText(context, "${ca.displayName} login: ${err.message}", android.widget.Toast.LENGTH_LONG).show() },
+                                    )
+                                }
+                            } else {
+                                showSettingsSheet = true
+                            }
+                        } else {
+                            settingsInitialCategory = "google_accounts"
+                            showSettingsSheet = true
+                        }
                     },
                     onNewChat = {
                         startNewChat()
@@ -998,7 +1078,7 @@ fun OneCoreChatScreen(
                 if (messages.isEmpty()) {
                     val coreReady = moduleInfos.any { it.module == ManagedModuleId.OPENCODE && it.state is ModuleInstallState.Installed }
                     EmptyWorkspaceState(
-                        activeAgent = activeAgent,
+                        activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
                         showSetupBanner = !coreReady,
                         onOpenSetup = { showSetupSheet = true },
                         onAttachMedia = {
@@ -1397,6 +1477,16 @@ fun OneCoreChatScreen(
                 googleAccountManager.removeAccount(email)
                 googleAccounts = googleAccountManager.listAccounts()
             },
+            customAgents = customAgents,
+            onDeleteCustomAgent = { agentId ->
+                customAgentManager.removeAgent(agentId)
+                customAgents = customAgentManager.loadAgents()
+                if (activeCustomAgent?.id == agentId) {
+                    activeCustomAgent = null
+                    activeAgent = AgentKind.OPENCODE
+                    messages.clear()
+                }
+            },
             initialCategory = settingsInitialCategory,
             onDismiss = {
                 if (settingsInitialCategory == "modules") {
@@ -1453,17 +1543,37 @@ fun OneCoreChatScreen(
                 ),
             )
         }
-        val pickerModels = if (activeAgent == AgentKind.GEMINI_CLI) geminiModels else availableModels
-        val pickerIntegrations = if (activeAgent == AgentKind.GEMINI_CLI) emptyList() else availableIntegrations
-        val pickerSelected = if (activeAgent == AgentKind.GEMINI_CLI) {
-            selectedModel?.takeIf { it.providerId == "gemini" } ?: geminiModels.first()
-        } else {
-            selectedModel
+        val customModels = remember(activeCustomAgent) {
+            val ca = activeCustomAgent
+            if (ca == null) emptyList()
+            else {
+                val list = ca.models.ifEmpty { listOfNotNull(ca.defaultModel.ifBlank { null }) }
+                list.map { m ->
+                    ModelOption(
+                        providerId = "custom:${ca.id}",
+                        modelId = m,
+                        displayName = m,
+                        isFree = true,
+                        supportsReasoning = false,
+                    )
+                }
+            }
+        }
+        val pickerModels = when {
+            activeCustomAgent != null -> customModels
+            activeAgent == AgentKind.GEMINI_CLI -> geminiModels
+            else -> availableModels
+        }
+        val pickerIntegrations = if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) availableIntegrations else emptyList()
+        val pickerSelected = when {
+            activeCustomAgent != null -> selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent?.id}" } ?: customModels.firstOrNull()
+            activeAgent == AgentKind.GEMINI_CLI -> selectedModel?.takeIf { it.providerId == "gemini" } ?: geminiModels.first()
+            else -> selectedModel
         }
         ModelPickerSheet(
             models = pickerModels,
             integrations = pickerIntegrations,
-            isLoading = if (activeAgent == AgentKind.GEMINI_CLI) false else modelsLoading,
+            isLoading = if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) modelsLoading else false,
             selected = pickerSelected,
             reasoningLevel = reasoningLevel,
             onSelectReasoning = {
@@ -1601,6 +1711,7 @@ fun OneCoreChatScreen(
 @Composable
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
+    activeCustomAgent: CustomAgentProfile? = null,
     activeGoogleEmail: String? = null,
     selectedModel: ModelOption?,
     reasoningLevel: String,
@@ -1637,10 +1748,11 @@ private fun OneCoreTopBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (activeAgent == AgentKind.GEMINI_CLI) {
-                                    selectedModel?.takeIf { it.providerId == "gemini" }?.displayName ?: "Gemini 2.5 Pro"
-                                } else {
-                                    selectedModel?.displayName ?: "Big Pickle (Default)"
+                                text = when {
+                                    activeCustomAgent != null -> selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                        ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+                                    activeAgent == AgentKind.GEMINI_CLI -> selectedModel?.takeIf { it.providerId == "gemini" }?.displayName ?: "Gemini 2.5 Pro"
+                                    else -> selectedModel?.displayName ?: "Big Pickle (Default)"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
@@ -1648,10 +1760,10 @@ private fun OneCoreTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (activeAgent == AgentKind.GEMINI_CLI) {
-                                    "Gemini CLI · ${activeGoogleEmail ?: "Not signed in"}"
-                                } else {
-                                    "${activeAgent.displayName} · $reasoningLevel"
+                                text = when {
+                                    activeCustomAgent != null -> "${activeCustomAgent.displayName} · Isolated"
+                                    activeAgent == AgentKind.GEMINI_CLI -> "Gemini CLI · ${activeGoogleEmail ?: "Not signed in"}"
+                                    else -> "${activeAgent.displayName} · $reasoningLevel"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
@@ -1681,7 +1793,7 @@ private fun OneCoreTopBar(
                         )
                     }
                 }
-                if (activeAgent == AgentKind.GEMINI_CLI) {
+                if (activeCustomAgent != null || activeAgent == AgentKind.GEMINI_CLI) {
                     Surface(
                         onClick = onOpenGoogleAccounts,
                         shape = OneCoreTokens.Radii.Pill,
@@ -2339,7 +2451,7 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 
 @Composable
 private fun EmptyWorkspaceState(
-    activeAgent: AgentKind = AgentKind.OPENCODE,
+    activeAgentName: String = AgentKind.OPENCODE.displayName,
     showSetupBanner: Boolean,
     onOpenSetup: () -> Unit,
     onAttachMedia: () -> Unit,
@@ -2358,7 +2470,7 @@ private fun EmptyWorkspaceState(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         ) {
             Text(
-                text = "OneCore · ${activeAgent.displayName}",
+                text = "OneCore · $activeAgentName",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
