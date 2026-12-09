@@ -624,10 +624,16 @@ fun OneCoreChatScreen(
         if (currentKey == targetKey && activeAgent == kind) return
 
         // Non-destructive switch: snapshot current agent's session without killing background runs.
-        agentTabSnapshots[currentKey] = (currentSessionId to chatRemoteSessionId) to (messages.toList() to selectedModel)
-        runCatching {
-            if (messages.isNotEmpty()) {
-                resolvedHistoryRepo.saveSession(currentSessionId, activeAgent, messages.toList(), chatRemoteSessionId)
+        val snapSessionId = currentSessionId
+        val snapAgent = activeAgent
+        val snapMessages = messages.toList()
+        val snapRemoteId = chatRemoteSessionId
+        agentTabSnapshots[currentKey] = (snapSessionId to snapRemoteId) to (snapMessages to selectedModel)
+        if (snapMessages.isNotEmpty()) {
+            scope.launch {
+                runCatching {
+                    resolvedHistoryRepo.saveSession(snapSessionId, snapAgent, snapMessages, snapRemoteId)
+                }
             }
         }
 
