@@ -34,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
@@ -45,8 +46,10 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -62,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -77,11 +81,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -156,8 +163,9 @@ fun SettingsSheet(
                     }
                     Text(
                         text = when (category) {
-                            "modules" -> "Modules & Runtimes"
-                            "permissions" -> "Permissions"
+                            "agents" -> "AI Agents"
+                            "modules" -> "Environment & Runtimes"
+                            "permissions" -> "Permissions & Global Context"
                             "adb" -> "Wireless Debugging (ADB)"
                             "mcp" -> "MCP Servers"
                             "sync" -> "Cloud Backup & Sync"
@@ -190,42 +198,15 @@ fun SettingsSheet(
                     val gh = manifest.providers.firstOrNull { it.provider == "github" }
                     val connectedCount = manifest.providers.count { it.isConnected && !it.provider.equals("github", ignoreCase = true) }
 
-                    SettingsSectionGroup(title = "WORKSPACE") {
+                    SettingsSectionGroup(title = "AI AGENTS & MODELS") {
                         SettingsGroupRow(
-                            icon = Icons.Rounded.Terminal,
-                            badgeColor = Color(0xFF34C759),
-                            title = "Modules & Runtimes",
-                            subtitle = "$installedCount of ${moduleInfos.size} installed",
-                            onClick = { category = "modules" },
+                            icon = Icons.Rounded.SmartToy,
+                            badgeColor = Color(0xFF5CE09A),
+                            title = "AI Agents",
+                            subtitle = "Active: ${activeAgent.displayName} · AI Studio, Codex, Antigravity",
+                            onClick = { category = "agents" },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
-                        SettingsGroupRow(
-                            icon = Icons.Rounded.Security,
-                            badgeColor = Color(0xFF0A84FF),
-                            title = "Permissions",
-                            subtitle = "Storage, Alerts, Mic & Battery",
-                            onClick = { category = "permissions" },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
-                        SettingsGroupRow(
-                            icon = Icons.Rounded.DeveloperMode,
-                            badgeColor = Color(0xFFBF5AF2),
-                            title = "Wireless Debugging (ADB)",
-                            subtitle = "Pair & connect device over Wi-Fi",
-                            onClick = { category = "adb" },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
-                        SettingsGroupRow(
-                            icon = Icons.Rounded.Refresh,
-                            badgeColor = Color(0xFFFF9F0A),
-                            title = "Restart Bridge",
-                            subtitle = "Restart OpenCode runtime if stuck",
-                            showChevron = false,
-                            onClick = onRestartBridge,
-                        )
-                    }
-
-                    SettingsSectionGroup(title = "INTELLIGENCE & PERSONALIZATION") {
                         SettingsGroupRow(
                             icon = Icons.Rounded.Hub,
                             badgeColor = Color(0xFF5E5CE6),
@@ -241,11 +222,13 @@ fun SettingsSheet(
                             subtitle = "Manage OpenCode MCP tools & servers",
                             onClick = { category = "mcp" },
                         )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                    }
+
+                    SettingsSectionGroup(title = "VOICE & APPEARANCE") {
                         SettingsGroupRow(
                             icon = Icons.Rounded.VolumeUp,
                             badgeColor = Color(0xFFFF9F0A),
-                            title = "Voice & Appearance",
+                            title = "Voice & TunTun Buddy",
                             subtitle = run {
                                 val enIdx = enInVoices.indexOf(selectedVoiceName)
                                 val hiIdx = hiInVoices.indexOf(selectedVoiceName)
@@ -254,13 +237,48 @@ fun SettingsSheet(
                                     hiIdx >= 0 -> "Hindi India · Voice ${hiIdx + 1}"
                                     else -> "English India / Hindi India"
                                 }
-                                "$voiceLabel · Text Size"
+                                "$voiceLabel · Text Size & Theme"
                             },
                             onClick = { category = "voice" },
                         )
                     }
 
-                    SettingsSectionGroup(title = "ACCOUNTS & INTEGRATIONS") {
+                    SettingsSectionGroup(title = "WORKSPACE & SECURITY") {
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.Terminal,
+                            badgeColor = Color(0xFF34C759),
+                            title = "Environment & Runtimes",
+                            subtitle = "$installedCount of ${moduleInfos.size} runtimes installed",
+                            onClick = { category = "modules" },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.Security,
+                            badgeColor = Color(0xFF0A84FF),
+                            title = "Permissions & Global Context",
+                            subtitle = "Storage, Alerts, Mic, Battery & Context",
+                            onClick = { category = "permissions" },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.DeveloperMode,
+                            badgeColor = Color(0xFFBF5AF2),
+                            title = "Wireless Debugging (ADB)",
+                            subtitle = "Pair & connect device over Wi-Fi",
+                            onClick = { category = "adb" },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.Refresh,
+                            badgeColor = Color(0xFFFF9F0A),
+                            title = "Restart Bridge",
+                            subtitle = "Restart OpenCode & AGY Hub if stuck",
+                            showChevron = false,
+                            onClick = onRestartBridge,
+                        )
+                    }
+
+                    SettingsSectionGroup(title = "ACCOUNTS & UPDATES") {
                         SettingsGroupRow(
                             icon = Icons.Rounded.Code,
                             badgeColor = Color(0xFF30D158),
@@ -284,14 +302,13 @@ fun SettingsSheet(
                             subtitle = "Save or restore chats to Google Drive",
                             onClick = { category = "sync" },
                         )
-                    }
-
-                    SettingsSectionGroup(title = "ABOUT & UPDATES") {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
                         SettingsGroupRow(
                             icon = Icons.Rounded.CloudUpload,
                             badgeColor = Color(0xFF30D158),
                             title = "Check for App Update",
                             subtitle = "Check latest release from main branch",
+                            showChevron = false,
                             onClick = onCheckAppUpdate,
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
@@ -304,6 +321,25 @@ fun SettingsSheet(
                             onClick = {},
                         )
                     }
+                }
+
+                "agents" -> {
+                    AiAgentsSection(
+                        activeAgent = activeAgent,
+                        manifest = manifest,
+                        moduleInfos = moduleInfos,
+                        freeBuffInstalling = freeBuffInstalling,
+                        freeBuffStatus = freeBuffStatus,
+                        onSelectAgent = {
+                            onSelectAgent(it)
+                            onDismiss()
+                        },
+                        onOpenModels = onOpenModels,
+                        onRequestToken = onRequestToken,
+                        onInstallFreeBuff = onInstallFreeBuff,
+                        onOpenFreeBuff = onOpenFreeBuff,
+                        onOpenModules = { category = "modules" },
+                    )
                 }
 
                 "permissions" -> {
@@ -1551,6 +1587,344 @@ private fun McpServersSection() {
                     color = if (newName.isNotBlank() && newTarget.isNotBlank()) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiAgentsSection(
+    activeAgent: AgentKind,
+    manifest: CapabilityManifest,
+    moduleInfos: List<ManagedModuleInfo>,
+    freeBuffInstalling: Boolean,
+    freeBuffStatus: String?,
+    onSelectAgent: (AgentKind) -> Unit,
+    onOpenModels: () -> Unit,
+    onRequestToken: (String) -> Unit,
+    onInstallFreeBuff: () -> Unit,
+    onOpenFreeBuff: () -> Unit,
+    onOpenModules: () -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var loading by remember { mutableStateOf(true) }
+    var actionStatus by remember { mutableStateOf<String?>(null) }
+
+    var codexInstalled by remember { mutableStateOf(false) }
+    var codexRunning by remember { mutableStateOf(false) }
+    var codexInstalling by remember { mutableStateOf(false) }
+
+    var agyInstalled by remember { mutableStateOf(false) }
+    var agyVersion by remember { mutableStateOf("") }
+    var agyEmail by remember { mutableStateOf("") }
+    var agyInstalling by remember { mutableStateOf(false) }
+    var agyLoggingIn by remember { mutableStateOf(false) }
+
+    suspend fun refreshStatus() {
+        loading = true
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/status").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                }
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                codexInstalled = json.optBoolean("installed", false)
+                codexRunning = json.optBoolean("running", false)
+            }
+            runCatching {
+                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                }
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                agyInstalled = json.optBoolean("installed", false)
+                agyVersion = json.optString("version", "")
+            }
+            runCatching {
+                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/accounts").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                }
+                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                agyEmail = json.optString("activeEmail", "")
+            }
+        }
+        loading = false
+    }
+
+    LaunchedEffect(Unit) {
+        refreshStatus()
+    }
+
+    val openCodeInstalled = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state is ModuleInstallState.Installed
+    val geminiConnected = manifest.providers.any { it.provider.equals("gemini", ignoreCase = true) && it.isConnected }
+    val openAiConnected = manifest.providers.any { it.provider.equals("openai", ignoreCase = true) && it.isConnected }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (loading) "Checking live bridge status..." else "Choose an AI engine or configure credentials.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = { scope.launch { refreshStatus() } }) {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.size(4.dp))
+            Text("Refresh")
+        }
+    }
+
+    if (actionStatus != null) {
+        Text(
+            text = actionStatus.orEmpty(),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+
+    AgentIntegrationCard(
+        title = "OpenCode",
+        subtitle = "Primary autonomous coding engine with local Linux & MCP tools",
+        statusText = if (openCodeInstalled) "Installed" else "Not installed",
+        statusPositive = openCodeInstalled,
+        isSelected = activeAgent == AgentKind.OPENCODE,
+        primaryLabel = if (activeAgent == AgentKind.OPENCODE) "Active" else "Use OpenCode",
+        primaryEnabled = activeAgent != AgentKind.OPENCODE,
+        onPrimaryClick = { onSelectAgent(AgentKind.OPENCODE) },
+        secondaryLabel = if (openCodeInstalled) "Models" else "Install",
+        onSecondaryClick = { if (openCodeInstalled) onOpenModels() else onOpenModules() },
+    )
+
+    AgentIntegrationCard(
+        title = "Google AI Studio",
+        subtitle = "Direct Gemini API inside TunTun chat using your Gemini API key",
+        statusText = if (geminiConnected) "API Key Connected" else "Gemini Key Needed",
+        statusPositive = geminiConnected,
+        isSelected = activeAgent == AgentKind.AI_STUDIO,
+        primaryLabel = if (activeAgent == AgentKind.AI_STUDIO) "Active" else "Use AI Studio",
+        primaryEnabled = activeAgent != AgentKind.AI_STUDIO,
+        onPrimaryClick = { onSelectAgent(AgentKind.AI_STUDIO) },
+        secondaryLabel = if (geminiConnected) "Update Key" else "Add Key",
+        onSecondaryClick = { onRequestToken("gemini") },
+    )
+
+    AgentIntegrationCard(
+        title = "OpenAI Codex",
+        subtitle = "Codex CLI App-Server via Go bridge (/api/codex)",
+        statusText = when {
+            codexInstalling -> "Installing Codex CLI..."
+            codexRunning -> "Running"
+            codexInstalled -> "Installed"
+            else -> "CLI Not Installed"
+        },
+        statusPositive = codexInstalled,
+        isSelected = activeAgent == AgentKind.CODEX,
+        primaryLabel = when {
+            !codexInstalled -> if (codexInstalling) "Installing..." else "Install CLI"
+            activeAgent == AgentKind.CODEX -> "Active"
+            else -> "Use Codex"
+        },
+        primaryEnabled = if (!codexInstalled) !codexInstalling else activeAgent != AgentKind.CODEX,
+        onPrimaryClick = {
+            if (!codexInstalled) {
+                codexInstalling = true
+                actionStatus = "Installing OpenAI Codex CLI via bridge..."
+                scope.launch {
+                    val msg = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/cli/install").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 5000
+                                readTimeout = 15000
+                            }
+                            conn.inputStream.bufferedReader().use { it.readText() }
+                        }.getOrElse { it.message ?: "Install request failed" }
+                    }
+                    codexInstalling = false
+                    actionStatus = msg.take(140)
+                    refreshStatus()
+                }
+            } else {
+                onSelectAgent(AgentKind.CODEX)
+            }
+        },
+        secondaryLabel = if (openAiConnected) "OpenAI Key ✓" else "API Key",
+        onSecondaryClick = { onRequestToken("openai") },
+    )
+
+    AgentIntegrationCard(
+        title = "Google Antigravity",
+        subtitle = "AGY Hub & CLI integration (port ${BridgeProcessManager.HUB_PORT})",
+        statusText = when {
+            agyInstalling -> "Installing agy CLI..."
+            agyLoggingIn -> "Waiting for Google Sign-In..."
+            agyInstalled && agyEmail.isNotBlank() -> "Signed in: $agyEmail"
+            agyInstalled -> "Installed${if (agyVersion.isNotBlank()) " ($agyVersion)" else ""} · Sign in needed"
+            else -> "CLI Not Installed"
+        },
+        statusPositive = agyInstalled && agyEmail.isNotBlank(),
+        isSelected = activeAgent == AgentKind.ANTIGRAVITY,
+        primaryLabel = when {
+            !agyInstalled -> if (agyInstalling) "Installing..." else "Install CLI"
+            activeAgent == AgentKind.ANTIGRAVITY -> "Active"
+            else -> "Use Antigravity"
+        },
+        primaryEnabled = if (!agyInstalled) !agyInstalling else activeAgent != AgentKind.ANTIGRAVITY,
+        onPrimaryClick = {
+            if (!agyInstalled) {
+                agyInstalling = true
+                actionStatus = "Installing Google Antigravity CLI via bridge..."
+                scope.launch {
+                    val msg = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli/install").openConnection() as HttpURLConnection).apply {
+                                requestMethod = "POST"
+                                connectTimeout = 5000
+                                readTimeout = 15000
+                            }
+                            conn.inputStream.bufferedReader().use { it.readText() }
+                        }.getOrElse { it.message ?: "Install request failed" }
+                    }
+                    agyInstalling = false
+                    actionStatus = msg.take(140)
+                    refreshStatus()
+                }
+            } else {
+                onSelectAgent(AgentKind.ANTIGRAVITY)
+            }
+        },
+        secondaryLabel = if (agyEmail.isNotBlank()) "Switch Google" else "Google Sign-In",
+        onSecondaryClick = {
+            agyLoggingIn = true
+            actionStatus = "Starting Google Antigravity login..."
+            scope.launch {
+                val loginUrl = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val startConn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/start-login").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 5000
+                            readTimeout = 8000
+                        }
+                        startConn.inputStream.bufferedReader().use { it.readText() }
+                        var foundUrl = ""
+                        repeat(10) {
+                            delay(500)
+                            val urlConn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/login-url").openConnection() as HttpURLConnection).apply {
+                                connectTimeout = 4000
+                                readTimeout = 5000
+                            }
+                            val res = JSONObject(urlConn.inputStream.bufferedReader().use { it.readText() })
+                            val u = res.optString("loginUrl", "")
+                            if (u.isNotBlank()) {
+                                foundUrl = u
+                                return@repeat
+                            }
+                        }
+                        foundUrl
+                    }.getOrDefault("")
+                }
+                agyLoggingIn = false
+                if (loginUrl.isNotBlank()) {
+                    actionStatus = "Opening Google sign-in in browser..."
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
+                    }
+                } else {
+                    actionStatus = "Login URL not ready. Ensure agy CLI is installed and bridge is running."
+                }
+            }
+        },
+    )
+
+    AgentIntegrationCard(
+        title = "FreeBuff",
+        subtitle = "One-tap free agent setup inside TunTun terminal",
+        statusText = freeBuffStatus ?: "Ready to launch / setup",
+        statusPositive = false,
+        isSelected = false,
+        primaryLabel = if (freeBuffInstalling) "Setting up..." else "Setup / Launch",
+        primaryEnabled = !freeBuffInstalling,
+        onPrimaryClick = onInstallFreeBuff,
+        secondaryLabel = "Open Terminal",
+        onSecondaryClick = onOpenFreeBuff,
+    )
+}
+
+@Composable
+private fun AgentIntegrationCard(
+    title: String,
+    subtitle: String,
+    statusText: String,
+    statusPositive: Boolean,
+    isSelected: Boolean,
+    primaryLabel: String,
+    primaryEnabled: Boolean,
+    onPrimaryClick: () -> Unit,
+    secondaryLabel: String,
+    onSecondaryClick: () -> Unit,
+) {
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (statusPositive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = onPrimaryClick,
+                    enabled = primaryEnabled,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(primaryLabel)
+                }
+                OutlinedButton(
+                    onClick = onSecondaryClick,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(secondaryLabel)
+                }
             }
         }
     }

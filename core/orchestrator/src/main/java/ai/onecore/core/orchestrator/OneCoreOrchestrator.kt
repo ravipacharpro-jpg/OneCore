@@ -26,6 +26,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
+    AI_STUDIO("ai_studio", "AI Studio", "Google Gemini API Studio"),
+    CODEX("codex", "Codex", "OpenAI Codex App-Server agent"),
+    ANTIGRAVITY("antigravity", "Antigravity", "Google AGY Hub coding agent"),
     CUSTOM("custom", "Custom Agent", "Dynamic provisioned agent"),
 }
 
@@ -835,7 +838,12 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 
 class OneCoreOrchestrator(
     private val bridge: BridgeProcessManager? = null,
-    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge)),
+    adapters: List<AgentAdapter> = listOf(
+        OpenCodeAdapter(bridge),
+        AiStudioAdapter(bridge),
+        CodexAdapter(bridge),
+        AntigravityAdapter(bridge),
+    ),
 ) {
     companion object {
         private val reportedIssueTitles = java.util.Collections.synchronizedSet(mutableSetOf<String>())

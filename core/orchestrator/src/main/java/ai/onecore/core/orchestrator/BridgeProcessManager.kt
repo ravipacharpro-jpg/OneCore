@@ -194,7 +194,6 @@ class BridgeProcessManager(private val context: Context) {
             "--port", BRIDGE_PORT.toString(),
             "--hub-port", HUB_PORT.toString(),
             "--no-claude",
-            "--no-codex",
             "--no-dsh",
             "--no-proxy-headers",
             "--dir", workspaceDir.absolutePath,
