@@ -7,7 +7,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 
 object OneCoreTokens {
@@ -105,8 +108,15 @@ fun OneCoreTheme(
         "dark" -> OneCorePitchDarkColors
         else -> if (darkTheme) OneCoreDarkColors else OneCoreLightColors
     }
-    MaterialTheme(
-        colorScheme = scheme,
-        content = content,
+    val baseDensity = LocalDensity.current
+    val clampedDensity = Density(
+        density = baseDensity.density,
+        fontScale = baseDensity.fontScale.coerceIn(0.85f, 1.15f),
     )
+    CompositionLocalProvider(LocalDensity provides clampedDensity) {
+        MaterialTheme(
+            colorScheme = scheme,
+            content = content,
+        )
+    }
 }
