@@ -702,7 +702,7 @@ fun SettingsSheet(
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
-                        Button(
+                        androidx.compose.material3.Button(
                             onClick = {
                                 DynamicIslandPrefs.setWakeWord(context, wakeWordDraft)
                                 wakeWordDraft = DynamicIslandPrefs.getWakeWord(context)
