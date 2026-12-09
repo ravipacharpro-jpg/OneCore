@@ -152,9 +152,12 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                             awaitingCommandAfterWake = true
                             startListening(isWakePass = false)
                         } else if (currentState == IslandState.SPEAKING) {
-                            transitionTo(IslandState.IDLE, "TunTun", "")
                             if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
-                                scheduleWakeListening(1200L)
+                                // Continuous conversation: automatically listen for follow-up turn!
+                                awaitingCommandAfterWake = true
+                                startListening(isWakePass = false)
+                            } else {
+                                transitionTo(IslandState.IDLE, "TunTun", "")
                             }
                         }
                     }
@@ -372,8 +375,19 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     Log.w(TAG, "SpeechRecognizer onError=$error isWakePass=$isWakePass")
                     if (isWakePass) {
                         if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
-                            val backoff = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 2200L else 1500L
+                            val backoff = when (error) {
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2000L
+                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 250L
+                                else -> 1000L
+                            }
                             scheduleWakeListening(backoff)
+                        }
+                    } else if (awaitingCommandAfterWake && (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                        // Silent follow-up timeout: quietly return to hands-free wake mode
+                        awaitingCommandAfterWake = false
+                        transitionTo(IslandState.IDLE, "TunTun", "")
+                        if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                            scheduleWakeListening(300L)
                         }
                     } else {
                         val msg = when (error) {
@@ -448,12 +462,19 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 wake,
                 "hey tuntun",
                 "hey tun tun",
+                "he tuntun",
+                "hey toon toon",
+                "toon toon",
+                "hey tantan",
                 "tuntun",
                 "tun tun",
                 "हे टुनटुन",
                 "हे टुन टुन",
+                "हे तुनतुन",
+                "हे टनटन",
                 "टुनटुन",
                 "टुन टुन",
+                "तुनतुन",
             ).distinct().filter { it.isNotBlank() }
 
             var matchedIdx = -1
@@ -1038,11 +1059,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     transitionTo(IslandState.IDLE, "TunTun", "")
                 }
                 IslandState.SPEAKING -> {
-                    tts?.stop()
-                    if (e.x > animWidth * 0.72f) {
-                        openMainApp()
-                    }
-                    transitionTo(IslandState.IDLE, "TunTun", "")
+                    runCatching { tts?.stop() }
+                    runCatching { mediaPlayer?.stop() }
+                    // Instant barge-in: tap while speaking to interrupt and speak immediately
+                    startListening(isWakePass = false)
                 }
                 IslandState.THINKING -> {
                     transitionTo(IslandState.IDLE, "TunTun", "")
