@@ -323,36 +323,6 @@ fun OneCoreChatScreen(
         )
     }
 
-    fun switchAgent(kind: AgentKind, custom: CustomAgentProfile?) {
-        val activeRunId = activeRemoteSessionId
-        activeRemoteSessionId = null
-        activeRunJob?.cancel()
-        activeRunJob = null
-        orchestrator.abortSession(activeRunId)
-        isRunning = false
-        streamingText = ""
-        displayedStreamText = ""
-        imageGenProgress = null
-        liveSteps.clear()
-
-        if (activeCustomAgent?.id != custom?.id || (custom == null && activeAgent != kind)) {
-            activeCustomAgent = custom
-            activeAgent = kind
-            messages.clear()
-            currentSessionId = resolvedHistoryRepo.newSessionId()
-            chatRemoteSessionId = null
-            selectedModel = if (custom != null) {
-                val m = custom.defaultModel.ifBlank { custom.models.firstOrNull().orEmpty() }
-                if (m.isNotBlank()) ModelOption("custom:${custom.id}", m, m, isFree = true, supportsReasoning = false) else null
-            } else {
-                restoreOpenCodeModel()
-            }
-            if (custom == null && availableModels.isEmpty()) {
-                loadModels()
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         selectedModel = restoreOpenCodeModel()
         reasoningLevel = uiPrefs.getString("reasoning_level", "Auto") ?: "Auto"
@@ -617,6 +587,36 @@ fun OneCoreChatScreen(
             val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
             if (integ.isNotEmpty()) availableIntegrations = integ
             modelsLoading = false
+        }
+    }
+
+    fun switchAgent(kind: AgentKind, custom: CustomAgentProfile?) {
+        val activeRunId = activeRemoteSessionId
+        activeRemoteSessionId = null
+        activeRunJob?.cancel()
+        activeRunJob = null
+        orchestrator.abortSession(activeRunId)
+        isRunning = false
+        streamingText = ""
+        displayedStreamText = ""
+        imageGenProgress = null
+        liveSteps.clear()
+
+        if (activeCustomAgent?.id != custom?.id || (custom == null && activeAgent != kind)) {
+            activeCustomAgent = custom
+            activeAgent = kind
+            messages.clear()
+            currentSessionId = resolvedHistoryRepo.newSessionId()
+            chatRemoteSessionId = null
+            selectedModel = if (custom != null) {
+                val m = custom.defaultModel.ifBlank { custom.models.firstOrNull().orEmpty() }
+                if (m.isNotBlank()) ModelOption("custom:${custom.id}", m, m, isFree = true, supportsReasoning = false) else null
+            } else {
+                restoreOpenCodeModel()
+            }
+            if (custom == null && availableModels.isEmpty()) {
+                loadModels()
+            }
         }
     }
 
