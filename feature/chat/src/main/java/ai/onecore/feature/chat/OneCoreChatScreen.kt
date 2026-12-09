@@ -353,11 +353,12 @@ fun OneCoreChatScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentScope = rememberCoroutineScope()
     DisposableEffect(lifecycleOwner, pendingAppUpdate?.publishedAtMs) {
         val observer = LifecycleEventObserver { _, event ->
             val rel = pendingAppUpdate
             if (event == Lifecycle.Event.ON_RESUME && rel != null) {
-                scope.launch {
+                currentScope.launch {
                     val installedAt = withContext(Dispatchers.IO) {
                         OneCoreAppUpdater.getInstalledUpdateTimeMs(context)
                     }
