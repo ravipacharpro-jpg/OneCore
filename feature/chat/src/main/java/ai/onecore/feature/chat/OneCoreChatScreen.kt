@@ -2714,7 +2714,7 @@ private fun EmptyWorkspaceState(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (!isCloudSignedIn) {
-                            Button(
+                            androidx.compose.material3.Button(
                                 onClick = onDirectSignIn,
                                 modifier = Modifier.weight(1f),
                             ) {
@@ -2727,7 +2727,7 @@ private fun EmptyWorkspaceState(
                                 Text("Open Cloud UI", maxLines = 1)
                             }
                         } else {
-                            Button(
+                            androidx.compose.material3.Button(
                                 onClick = onOpenCloudUi,
                                 modifier = Modifier.weight(1f),
                             ) {
