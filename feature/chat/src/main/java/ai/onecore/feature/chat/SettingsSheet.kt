@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -117,6 +118,10 @@ fun SettingsSheet(
     onRequestToken: (String) -> Unit,
     customAgents: List<CustomAgentProfile> = emptyList(),
     onDeleteCustomAgent: (String) -> Unit = {},
+    freeBuffInstalling: Boolean = false,
+    freeBuffStatus: String? = null,
+    onInstallFreeBuff: () -> Unit = {},
+    onOpenFreeBuff: () -> Unit = {},
     initialCategory: String? = null,
     onDismiss: () -> Unit,
 ) {
@@ -412,6 +417,81 @@ fun SettingsSheet(
                             }
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "One-Tap Agent Setups",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    val freeBuffProfile = customAgents.firstOrNull { it.id == "freebuff" }
+                    Surface(
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text(
+                                    text = "FreeBuff (CodebuffAI)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = when {
+                                        freeBuffInstalling -> freeBuffStatus ?: "Setting up FreeBuff..."
+                                        freeBuffProfile != null -> "Installed · Isolated (TunTun UI & ads)"
+                                        else -> freeBuffStatus ?: "Free coding CLI · Isolated sandbox"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            when {
+                                freeBuffInstalling -> {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                }
+                                freeBuffProfile != null -> {
+                                    Surface(
+                                        onClick = onOpenFreeBuff,
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                                    ) {
+                                        Text(
+                                            text = "Open",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Surface(
+                                        onClick = onInstallFreeBuff,
+                                        shape = OneCoreTokens.Radii.Pill,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    ) {
+                                        Text(
+                                            text = "Setup",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (customAgents.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(

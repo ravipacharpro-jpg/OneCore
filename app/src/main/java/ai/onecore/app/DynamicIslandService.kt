@@ -15,6 +15,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.MediaPlayer
 import android.graphics.Canvas
 import android.graphics.Color
@@ -73,6 +75,11 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var audioManager: AudioManager? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
+    private var modeChangedListener: Any? = null
+    private var pausedForAudioConflict = false
+    private var isRecognizerActive = false
     private var tts: TextToSpeech? = null
     private var mediaPlayer: MediaPlayer? = null
     private var ttsReady = false
@@ -89,6 +96,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        registerAudioSafetyMonitors()
         tts = TextToSpeech(this, this)
         startForegroundNotification()
         attachOverlayIfPermitted()
@@ -123,6 +132,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
     override fun onDestroy() {
         mainHandler.removeCallbacksAndMessages(null)
+        unregisterAudioSafetyMonitors()
+        isRecognizerActive = false
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
         runCatching {
@@ -324,6 +335,118 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         islandView?.animateToState(state)
     }
 
+    private fun isCallOrRingActive(): Boolean {
+        val mode = audioManager?.mode ?: AudioManager.MODE_NORMAL
+        return mode == AudioManager.MODE_IN_CALL ||
+            mode == AudioManager.MODE_IN_COMMUNICATION ||
+            mode == AudioManager.MODE_RINGTONE
+    }
+
+    private fun isOtherAppUsingMic(): Boolean {
+        if (isCallOrRingActive()) return true
+        if (isRecognizerActive) return false
+        return runCatching { audioManager?.activeRecordingConfigurations?.isNotEmpty() == true }
+            .getOrDefault(false)
+    }
+
+    private val conflictRecheckRunnable = Runnable {
+        if (pausedForAudioConflict) {
+            if (!isOtherAppUsingMic()) {
+                handleAudioConflictCleared()
+            } else {
+                scheduleConflictRecheck()
+            }
+        }
+    }
+
+    private fun scheduleConflictRecheck() {
+        mainHandler.removeCallbacks(conflictRecheckRunnable)
+        mainHandler.postDelayed(conflictRecheckRunnable, 4000L)
+    }
+
+    private fun pauseWakeForAudioConflict(reason: String) {
+        pausedForAudioConflict = true
+        mainHandler.removeCallbacks(wakeRunnable)
+        if (currentState == IslandState.IDLE) {
+            transitionTo(IslandState.IDLE, "TunTun", reason)
+        }
+        scheduleConflictRecheck()
+    }
+
+    private fun handleAudioConflictCleared() {
+        if (!pausedForAudioConflict) return
+        pausedForAudioConflict = false
+        mainHandler.removeCallbacks(conflictRecheckRunnable)
+        if (currentState == IslandState.IDLE) {
+            transitionTo(IslandState.IDLE, "TunTun", "")
+            if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+                scheduleWakeListening(1200L)
+            }
+        }
+    }
+
+    private fun registerAudioSafetyMonitors() {
+        val am = audioManager ?: return
+        val recCb = object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>?) {
+                mainHandler.post {
+                    if (!isRecognizerActive) {
+                        if (!configs.isNullOrEmpty() || isCallOrRingActive()) {
+                            if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService) &&
+                                currentState == IslandState.IDLE
+                            ) {
+                                pauseWakeForAudioConflict(
+                                    if (isCallOrRingActive()) "Paused · Call" else "Paused · Mic busy",
+                                )
+                            }
+                        } else if (pausedForAudioConflict && !isCallOrRingActive()) {
+                            handleAudioConflictCleared()
+                        }
+                    }
+                }
+            }
+        }
+        recordingCallback = recCb
+        runCatching { am.registerAudioRecordingCallback(recCb, mainHandler) }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val modeListener = AudioManager.OnModeChangedListener {
+                mainHandler.post {
+                    if (isCallOrRingActive()) {
+                        isRecognizerActive = false
+                        if (speechRecognizer != null) {
+                            runCatching {
+                                speechRecognizer?.cancel()
+                                speechRecognizer?.destroy()
+                            }
+                            speechRecognizer = null
+                        }
+                        if (currentState == IslandState.LISTENING || currentState == IslandState.IDLE) {
+                            transitionTo(IslandState.IDLE, "TunTun", "Paused · Call")
+                        }
+                        pauseWakeForAudioConflict("Paused · Call")
+                    } else if (pausedForAudioConflict && !isOtherAppUsingMic()) {
+                        handleAudioConflictCleared()
+                    }
+                }
+            }
+            modeChangedListener = modeListener
+            runCatching { am.addOnModeChangedListener(mainExecutor, modeListener) }
+        }
+    }
+
+    private fun unregisterAudioSafetyMonitors() {
+        val am = audioManager ?: return
+        recordingCallback?.let { runCatching { am.unregisterAudioRecordingCallback(it) } }
+        recordingCallback = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (modeChangedListener as? AudioManager.OnModeChangedListener)?.let {
+                runCatching { am.removeOnModeChangedListener(it) }
+            }
+        }
+        modeChangedListener = null
+    }
+
     private fun scheduleWakeListening(delayMs: Long) {
         mainHandler.removeCallbacks(wakeRunnable)
         mainHandler.postDelayed(wakeRunnable, delayMs)
@@ -331,11 +454,26 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
     private val wakeRunnable = Runnable {
         if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
-            startListening(isWakePass = true)
+            if (isOtherAppUsingMic()) {
+                pauseWakeForAudioConflict(
+                    if (isCallOrRingActive()) "Paused · Call" else "Paused · Mic busy",
+                )
+            } else {
+                pausedForAudioConflict = false
+                startListening(isWakePass = true)
+            }
         }
     }
 
     private fun startListening(isWakePass: Boolean) {
+        if (isCallOrRingActive()) {
+            pauseWakeForAudioConflict("Paused · Call")
+            return
+        }
+        if (isWakePass && isOtherAppUsingMic()) {
+            pauseWakeForAudioConflict("Paused · Mic busy")
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             transitionTo(IslandState.SPEAKING, "Speech unavailable", "Enable Google Speech Services")
             speak("Speech recognition is not available on this device.")
@@ -343,6 +481,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         }
         mainHandler.removeCallbacks(wakeRunnable)
         val wasListening = speechRecognizer != null
+        isRecognizerActive = false
         runCatching {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
@@ -372,13 +511,14 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 override fun onEndOfSpeech() {}
 
                 override fun onError(error: Int) {
+                    isRecognizerActive = false
                     Log.w(TAG, "SpeechRecognizer onError=$error isWakePass=$isWakePass")
                     if (isWakePass) {
                         if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
                             val backoff = when (error) {
-                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 2000L
-                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 250L
-                                else -> 1000L
+                                SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> 5000L
+                                SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> 400L
+                                else -> 1200L
                             }
                             scheduleWakeListening(backoff)
                         }
@@ -410,6 +550,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    isRecognizerActive = false
                     val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()?.trim().orEmpty()
                     handleSpeechResult(spoken, isWakePass)
@@ -441,7 +582,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         if (!isWakePass) {
             transitionTo(IslandState.LISTENING, "Listening...", "Speak now")
         }
+        isRecognizerActive = true
         runCatching { speechRecognizer?.startListening(recIntent) }
+            .onFailure { isRecognizerActive = false }
     }
 
     private fun stopListening() {

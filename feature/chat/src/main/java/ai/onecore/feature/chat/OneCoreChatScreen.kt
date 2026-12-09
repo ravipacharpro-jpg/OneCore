@@ -190,6 +190,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -305,8 +308,12 @@ fun OneCoreChatScreen(
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
-    var availableAppUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var pendingAppUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var cachedUpdateApk by remember { mutableStateOf<File?>(null) }
     var updateDownloadPct by remember { mutableStateOf<Int?>(null) }
+    var freeBuffInstalling by remember { mutableStateOf(false) }
+    var freeBuffStatus by remember { mutableStateOf<String?>(null) }
     var isOnline by remember { mutableStateOf(true) }
 
     DisposableEffect(context) {
@@ -333,10 +340,40 @@ fun OneCoreChatScreen(
 
     LaunchedEffect(Unit) {
         val rel = OneCoreAppUpdater.checkForUpdate(context)
-        val dismissedAt = uiPrefs.getLong("dismissed_update_at", 0L)
-        if (rel != null && rel.publishedAtMs > dismissedAt) {
-            availableAppUpdate = rel
+        if (rel != null) {
+            val cached = withContext(Dispatchers.IO) { OneCoreAppUpdater.getCachedApk(context, rel) }
+            pendingAppUpdate = rel
+            cachedUpdateApk = cached
+            val dismissedAt = uiPrefs.getLong("dismissed_update_at", 0L)
+            if (rel.publishedAtMs > dismissedAt || cached != null) {
+                showUpdateDialog = true
+            }
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, pendingAppUpdate?.publishedAtMs) {
+        val observer = LifecycleEventObserver { _, event ->
+            val rel = pendingAppUpdate
+            if (event == Lifecycle.Event.ON_RESUME && rel != null) {
+                scope.launch {
+                    val installedAt = withContext(Dispatchers.IO) {
+                        OneCoreAppUpdater.getInstalledUpdateTimeMs(context)
+                    }
+                    if (rel.publishedAtMs <= installedAt + 60_000L) {
+                        pendingAppUpdate = null
+                        cachedUpdateApk = null
+                        showUpdateDialog = false
+                    } else {
+                        cachedUpdateApk = withContext(Dispatchers.IO) {
+                            OneCoreAppUpdater.getCachedApk(context, rel)
+                        }
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     fun restoreOpenCodeModel(): ModelOption? {
@@ -1039,57 +1076,122 @@ fun OneCoreChatScreen(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                OneCoreTopBar(
-                    activeAgent = activeAgent,
-                    activeCustomAgent = activeCustomAgent,
-                    selectedModel = selectedModel,
-                    reasoningLevel = reasoningLevel,
-                    agentMode = agentMode,
-                    isOnline = isOnline,
-                    onToggleAgentMode = {
-                        agentMode = if (agentMode == "build") "plan" else "build"
-                        uiPrefs.edit().putString("agent_mode", agentMode).apply()
-                    },
-                    onOpenMenu = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
-                        scope.launch { drawerState.open() }
-                    },
-                    onOpenModels = {
-                        showModelSheet = true
-                        if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) {
-                            loadModels()
-                        }
-                    },
-                    onOpenCustomLogin = {
-                        val ca = activeCustomAgent
-                        if (ca != null) {
-                            if (ca.authCommand.isNotBlank()) {
-                                scope.launch {
-                                    android.widget.Toast.makeText(context, "Starting ${ca.displayName} login...", android.widget.Toast.LENGTH_SHORT).show()
-                                    val res = customAgentManager.runLogin(ca) { url ->
-                                        scope.launch {
-                                            runCatching {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                                )
+                Column {
+                    OneCoreTopBar(
+                        activeAgent = activeAgent,
+                        activeCustomAgent = activeCustomAgent,
+                        selectedModel = selectedModel,
+                        reasoningLevel = reasoningLevel,
+                        agentMode = agentMode,
+                        isOnline = isOnline,
+                        onToggleAgentMode = {
+                            agentMode = if (agentMode == "build") "plan" else "build"
+                            uiPrefs.edit().putString("agent_mode", agentMode).apply()
+                        },
+                        onOpenMenu = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            scope.launch { drawerState.open() }
+                        },
+                        onOpenModels = {
+                            showModelSheet = true
+                            if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) {
+                                loadModels()
+                            }
+                        },
+                        onOpenCustomLogin = {
+                            val ca = activeCustomAgent
+                            if (ca != null) {
+                                if (ca.authCommand.isNotBlank()) {
+                                    scope.launch {
+                                        android.widget.Toast.makeText(context, "Starting ${ca.displayName} login...", android.widget.Toast.LENGTH_SHORT).show()
+                                        val res = customAgentManager.runLogin(ca) { url ->
+                                            scope.launch {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                                    )
+                                                }
                                             }
                                         }
+                                        res.fold(
+                                            onSuccess = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
+                                            onFailure = { err -> android.widget.Toast.makeText(context, "${ca.displayName} login: ${err.message}", android.widget.Toast.LENGTH_LONG).show() },
+                                        )
                                     }
-                                    res.fold(
-                                        onSuccess = { msg -> android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show() },
-                                        onFailure = { err -> android.widget.Toast.makeText(context, "${ca.displayName} login: ${err.message}", android.widget.Toast.LENGTH_LONG).show() },
+                                } else {
+                                    showSettingsSheet = true
+                                }
+                            }
+                        },
+                        onNewChat = {
+                            startNewChat()
+                        },
+                    )
+                    val topUpdate = pendingAppUpdate
+                    if (topUpdate != null) {
+                        val readyFile = cachedUpdateApk?.takeIf { it.exists() }
+                        Surface(
+                            onClick = {
+                                if (readyFile != null) {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                        !context.packageManager.canRequestPackageInstalls()
+                                    ) {
+                                        showUpdateDialog = true
+                                    } else {
+                                        val launched = OneCoreAppUpdater.launchInstall(context, readyFile)
+                                        if (!launched) showUpdateDialog = true
+                                    }
+                                } else {
+                                    showUpdateDialog = true
+                                }
+                            },
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            shape = OneCoreTokens.Radii.Card,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = when {
+                                        updateDownloadPct != null -> "Downloading update · ${updateDownloadPct}%"
+                                        readyFile != null -> "${topUpdate.title} · Ready to install"
+                                        else -> "${topUpdate.title} available"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                )
+                                Surface(
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    Text(
+                                        text = when {
+                                            updateDownloadPct != null -> "${updateDownloadPct}%"
+                                            readyFile != null -> "Install"
+                                            else -> "Update"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                     )
                                 }
-                            } else {
-                                showSettingsSheet = true
                             }
                         }
-                    },
-                    onNewChat = {
-                        startNewChat()
-                    },
-                )
+                    }
+                }
             },
             bottomBar = {
                 OneCoreComposer(
@@ -1459,8 +1561,11 @@ fun OneCoreChatScreen(
                 scope.launch {
                     val rel = OneCoreAppUpdater.checkForUpdate(context)
                     if (rel != null) {
+                        val cached = withContext(Dispatchers.IO) { OneCoreAppUpdater.getCachedApk(context, rel) }
                         showSettingsSheet = false
-                        availableAppUpdate = rel
+                        pendingAppUpdate = rel
+                        cachedUpdateApk = cached
+                        showUpdateDialog = true
                     } else {
                         android.widget.Toast.makeText(context, "TunTun is up to date", android.widget.Toast.LENGTH_SHORT).show()
                     }
@@ -1523,6 +1628,38 @@ fun OneCoreChatScreen(
                     activeCustomAgent = null
                     activeAgent = AgentKind.OPENCODE
                     messages.clear()
+                }
+            },
+            freeBuffInstalling = freeBuffInstalling,
+            freeBuffStatus = freeBuffStatus,
+            onInstallFreeBuff = {
+                if (!freeBuffInstalling) {
+                    freeBuffInstalling = true
+                    freeBuffStatus = "Starting setup..."
+                    scope.launch {
+                        val res = customAgentManager.installFreeBuff { status ->
+                            scope.launch { freeBuffStatus = status }
+                        }
+                        freeBuffInstalling = false
+                        res.fold(
+                            onSuccess = {
+                                customAgents = customAgentManager.loadAgents()
+                                freeBuffStatus = null
+                                android.widget.Toast.makeText(context, "FreeBuff ready! Tap Open to launch.", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            onFailure = { err ->
+                                freeBuffStatus = err.message ?: "Setup failed"
+                                android.widget.Toast.makeText(context, "FreeBuff setup failed: ${err.message}", android.widget.Toast.LENGTH_LONG).show()
+                            },
+                        )
+                    }
+                }
+            },
+            onOpenFreeBuff = {
+                val fb = customAgents.firstOrNull { it.id == "freebuff" }
+                if (fb != null) {
+                    switchAgent(AgentKind.CUSTOM, fb)
+                    showSettingsSheet = false
                 }
             },
             initialCategory = settingsInitialCategory,
@@ -1704,15 +1841,18 @@ fun OneCoreChatScreen(
             },
         )
     }
-    availableAppUpdate?.let { release ->
+    val dialogRelease = pendingAppUpdate
+    if (showUpdateDialog && dialogRelease != null) {
         AppUpdateDialog(
-            release = release,
+            release = dialogRelease,
+            cachedApk = cachedUpdateApk,
+            onCachedApkReady = { file -> cachedUpdateApk = file },
             context = context,
             scope = scope,
             uiPrefs = uiPrefs,
             downloadPct = updateDownloadPct,
             onDownloadPctChange = { updateDownloadPct = it },
-            onDismiss = { availableAppUpdate = null },
+            onDismiss = { showUpdateDialog = false },
         )
     }
 }

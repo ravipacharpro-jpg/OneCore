@@ -8,7 +8,9 @@ import android.net.Uri
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -32,6 +34,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,21 +48,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.startapp.sdk.ads.banner.Banner
+import com.startapp.sdk.ads.banner.BannerListener
 import com.startapp.sdk.ads.nativead.NativeAdDetails
 import com.startapp.sdk.ads.nativead.NativeAdPreferences
 import com.startapp.sdk.ads.nativead.StartAppNativeAd
@@ -83,7 +91,11 @@ internal fun NativeAdCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     var loadedAd by remember { mutableStateOf<NativeAdDetails?>(null) }
+    var useBannerFallback by remember(adUnitId, promptKey) { mutableStateOf(false) }
+    var bannerReady by remember(adUnitId, promptKey) { mutableStateOf(false) }
+    var bannerFailed by remember(adUnitId, promptKey) { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var elapsedSec by remember(promptKey) { mutableIntStateOf(0) }
 
@@ -117,11 +129,15 @@ internal fun NativeAdCard(
                         if (first != null) {
                             loadedAd?.unregisterView()
                             loadedAd = first
+                            useBannerFallback = false
+                        } else {
+                            useBannerFallback = true
                         }
                     }
 
                     override fun onFailedToReceiveAd(ad: Ad?) {
-                        android.util.Log.w("NativeAdCard", "Start.io ad failed: ${ad?.errorMessage}")
+                        android.util.Log.w("NativeAdCard", "Start.io native failed, falling back to banner: ${ad?.errorMessage}")
+                        useBannerFallback = true
                     }
                 },
             )
@@ -176,9 +192,12 @@ internal fun NativeAdCard(
         label = "ad_line",
     )
 
+    val showBanner = ad == null && useBannerFallback && !bannerFailed
+    val bannerWidthDp = minOf(320, (configuration.screenWidthDp - 48).coerceAtLeast(280))
+
     Surface(
         onClick = {
-            if (ad == null) {
+            if (ad == null && !bannerReady) {
                 runCatching {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -203,75 +222,135 @@ internal fun NativeAdCard(
             )
             Column(modifier = Modifier.fillMaxWidth()) {
             if (ad == null) {
-                AnimatedContent(
-                    targetState = featured,
-                    transitionSpec = {
-                        (fadeIn(tween(300)) + slideInVertically { it / 3 })
-                            .togetherWith(fadeOut(tween(200)) + slideOutVertically { -it / 3 })
-                    },
-                    label = "ad_rotate",
-                ) { item ->
-                    val currentBmp = faviconCache[item.domain] ?: iconBitmap
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (currentBmp != null) {
-                            Image(
-                                bitmap = currentBmp,
-                                contentDescription = item.title,
-                                contentScale = ContentScale.Crop,
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!bannerReady) {
+                        AnimatedContent(
+                            targetState = featured,
+                            transitionSpec = {
+                                (fadeIn(tween(300)) + slideInVertically { it / 3 })
+                                    .togetherWith(fadeOut(tween(200)) + slideOutVertically { -it / 3 })
+                            },
+                            label = "ad_rotate",
+                        ) { item ->
+                            val currentBmp = faviconCache[item.domain] ?: iconBitmap
+                            Row(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(MaterialTheme.colorScheme.surface),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .background(
-                                        color = primaryColor.copy(alpha = 0.16f),
-                                        shape = RoundedCornerShape(9.dp),
-                                    ),
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = item.badge,
-                                    style = MaterialTheme.typography.titleSmall,
+                                if (currentBmp != null) {
+                                    Image(
+                                        bitmap = currentBmp,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(MaterialTheme.colorScheme.surface),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(
+                                                color = primaryColor.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(9.dp),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = item.badge,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = primaryColor,
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${item.subtitle} · ${remainingSec}s",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Surface(
+                                    shape = OneCoreTokens.Radii.Pill,
                                     color = primaryColor,
-                                )
+                                ) {
+                                    Text(
+                                        text = "Open",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                    )
+                                }
                             }
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${item.subtitle} · ${remainingSec}s",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Surface(
-                            shape = OneCoreTokens.Radii.Pill,
-                            color = primaryColor,
+                    }
+
+                    if (showBanner) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 56.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .alpha(if (bannerReady) 1f else 0f),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text(
-                                text = "Open",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            key(adUnitId, promptKey) {
+                                AndroidView(
+                                modifier = Modifier.fillMaxWidth(),
+                                factory = { ctx ->
+                                    val container = FrameLayout(ctx).apply {
+                                        layoutParams = ViewGroup.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                                        )
+                                    }
+                                    val banner = Banner(
+                                        ctx,
+                                        object : BannerListener {
+                                            override fun onReceiveAd(view: View?) {
+                                                bannerReady = true
+                                                bannerFailed = false
+                                            }
+
+                                            override fun onFailedToReceiveAd(view: View?) {
+                                                android.util.Log.w("NativeAdCard", "Start.io banner fallback failed")
+                                                bannerReady = false
+                                                bannerFailed = true
+                                            }
+
+                                            override fun onImpression(view: View?) {}
+
+                                            override fun onClick(view: View?) {}
+                                        },
+                                    )
+                                    val density = ctx.resources.displayMetrics.density
+                                    val lp = FrameLayout.LayoutParams(
+                                        (bannerWidthDp * density).toInt(),
+                                        (50 * density).toInt(),
+                                        Gravity.CENTER,
+                                    )
+                                    container.addView(banner, lp)
+                                    banner.loadAd(bannerWidthDp, 50)
+                                    container
+                                },
                             )
+                            }
                         }
                     }
                 }

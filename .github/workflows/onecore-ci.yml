@@ -50,8 +50,8 @@ jobs:
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           SHORT_SHA=$(git rev-parse --short HEAD)
-          MSG=$(git log -1 --pretty=%s)
-          NOTES="Latest main build ($SHORT_SHA): $MSG"
+          CHANGELOG=$(git log -n 5 --pretty=format:"- %s (%h)")
+          NOTES=$(printf "Latest build (%s)\n%s" "$SHORT_SHA" "$CHANGELOG")
           TARGET_REPO="ravipacharpro-jpg/TunTun"
           if gh release view latest --repo "$TARGET_REPO" >/dev/null 2>&1; then
             gh release edit latest --repo "$TARGET_REPO" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES"
@@ -66,8 +66,8 @@ jobs:
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           SHORT_SHA=$(git rev-parse --short HEAD)
-          MSG=$(git log -1 --pretty=%s)
-          NOTES="Preview build ($SHORT_SHA): $MSG"
+          CHANGELOG=$(git log -n 5 --pretty=format:"- %s (%h)")
+          NOTES=$(printf "Preview build (%s)\n%s" "$SHORT_SHA" "$CHANGELOG")
           if gh release view preview >/dev/null 2>&1; then
             gh release edit preview --title "TunTun Preview ($SHORT_SHA)" --notes "$NOTES"
             gh release upload preview "$APK" --clobber

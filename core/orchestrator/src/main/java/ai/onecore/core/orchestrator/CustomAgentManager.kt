@@ -214,10 +214,9 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
         }
     }
 
-    fun removeAgent(id: String) {
-        val remaining = loadAgents().filterNot { it.id == id }
+    private fun writeAgents(agents: List<CustomAgentProfile>) {
         val arr = JSONArray()
-        remaining.forEach { a ->
+        agents.forEach { a ->
             arr.put(
                 JSONObject()
                     .put("id", a.id)
@@ -233,6 +232,92 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
         }
         configFile.parentFile?.mkdirs()
         configFile.writeText(arr.toString(2))
+    }
+
+    fun saveAgent(profile: CustomAgentProfile) {
+        val updated = loadAgents().filterNot { it.id == profile.id } + profile
+        writeAgents(updated)
+    }
+
+    suspend fun installFreeBuff(
+        onStatus: (String) -> Unit = {},
+    ): Result<CustomAgentProfile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bash = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath
+                ?: error("Install Linux Environment first in Modules.")
+            val isolatedHome = File(bridge.homeDir, ".onecore-agents/freebuff").apply { mkdirs() }
+            val npmGlobal = File(isolatedHome, ".npm-global").apply { mkdirs() }
+            val tmpDir = File(bridge.prefixDir, "tmp").apply { mkdirs() }
+            val certPath = File(bridge.prefixDir, "etc/tls/cert.pem").absolutePath
+
+            val setupScript = """
+                set -e
+                if ! command -v npm >/dev/null 2>&1; then
+                  echo "__STATUS__:Installing Node.js..."
+                  onecore-pkg install nodejs
+                fi
+                echo "__STATUS__:Installing FreeBuff CLI..."
+                npm install -g --prefix "${npmGlobal.absolutePath}" freebuff --no-audit --no-fund
+                export PATH="${npmGlobal.absolutePath}/bin:${'$'}PATH"
+                freebuff --version >/dev/null 2>&1 || freebuff --help >/dev/null 2>&1
+                echo "__STATUS__:Verified FreeBuff CLI"
+            """.trimIndent()
+
+            onStatus("Checking Linux environment...")
+            val pb = ProcessBuilder(bash, "-lc", setupScript).apply {
+                directory(bridge.workspaceDir)
+                redirectErrorStream(true)
+                environment().apply {
+                    put("HOME", isolatedHome.absolutePath)
+                    put("PREFIX", bridge.prefixDir.absolutePath)
+                    put("TMPDIR", tmpDir.absolutePath)
+                    put("LD_LIBRARY_PATH", "${bridge.prefixDir.absolutePath}/lib:${bridge.prefixDir.absolutePath}/glibc/lib")
+                    put("SSL_CERT_FILE", certPath)
+                    put("CURL_CA_BUNDLE", certPath)
+                    put("NODE_EXTRA_CA_CERTS", certPath)
+                    put("TERMUX_VERSION", "0.118.0")
+                    put(
+                        "PATH",
+                        "${npmGlobal.absolutePath}/bin:${isolatedHome.absolutePath}/.local/bin:" +
+                            "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin",
+                    )
+                }
+            }
+
+            val proc = pb.start()
+            val out = StringBuilder()
+            proc.inputStream.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    if (line.startsWith("__STATUS__:")) {
+                        onStatus(line.removePrefix("__STATUS__:").trim())
+                    } else {
+                        out.appendLine(line)
+                    }
+                }
+            }
+            val code = proc.waitFor()
+            if (code != 0) {
+                error(out.toString().trim().takeLast(240).ifBlank { "FreeBuff setup exited with code $code" })
+            }
+
+            val profile = CustomAgentProfile(
+                id = "freebuff",
+                displayName = "FreeBuff",
+                subtitle = "CodebuffAI free coding CLI · Isolated",
+                command = "freebuff",
+                homeDir = isolatedHome.absolutePath,
+                authCommand = "freebuff login",
+                modelFlag = "",
+                defaultModel = "freebuff-auto",
+                models = listOf("freebuff-auto"),
+            )
+            saveAgent(profile)
+            profile
+        }
+    }
+
+    fun removeAgent(id: String) {
+        writeAgents(loadAgents().filterNot { it.id == id })
         File(bridge.homeDir, ".onecore-agents/$id").deleteRecursively()
     }
 }
