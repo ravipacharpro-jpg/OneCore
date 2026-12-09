@@ -142,6 +142,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     shim.setExecutable(true, false)
                 }
             }
+            patchAndroidTermuxCheck()
             findGeminiBinary() ?: error("gemini binary not found after install")
         }
     }
@@ -169,6 +170,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
             settingsFile.writeText(settingsJson.toString(2))
 
             onStatus("Starting Google OAuth login...")
+            patchAndroidTermuxCheck()
             val bash = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
             listOf("xdg-open", "termux-open-url").forEach { shimName ->
                 val shim = File(bridge.prefixDir, "bin/$shimName")
@@ -265,6 +267,22 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
         val out = proc.inputStream.bufferedReader().use { it.readText() }
         val code = proc.waitFor()
         return code to out
+    }
+
+    private fun patchAndroidTermuxCheck() {
+        val bundleDir = File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli/bundle")
+        if (!bundleDir.exists()) return
+        val needle = """throw new Error("You need to install Termux for this module to work on Android: https://termux.com")"""
+        val needleSingle = """throw new Error('You need to install Termux for this module to work on Android: https://termux.com')"""
+        val replacement = """return { default: { read: async () => "", write: async () => {}, readSync: () => "", writeSync: () => {} } }"""
+        bundleDir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.forEach { jsFile ->
+            runCatching {
+                val text = jsFile.readText()
+                if (text.contains(needle) || text.contains(needleSingle)) {
+                    jsFile.writeText(text.replace(needle, replacement).replace(needleSingle, replacement))
+                }
+            }
+        }
     }
 
     private fun sanitizeKey(email: String): String =
