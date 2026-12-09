@@ -24,10 +24,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.google.android.gms.ads.MobileAds
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        runCatching { MobileAds.initialize(this) {} }
         enableEdgeToEdge()
         setContent {
             val vault = remember { VaultRepository(applicationContext) }
@@ -71,6 +73,7 @@ class MainActivity : ComponentActivity() {
                     bridge = bridge,
                     moduleManager = moduleManager,
                     historyRepo = historyRepo,
+                    admobNativeUnitId = BuildConfig.ADMOB_NATIVE_UNIT_ID,
                 )
             }
         }

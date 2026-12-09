@@ -221,6 +221,7 @@ fun OneCoreChatScreen(
     bridge: BridgeProcessManager,
     moduleManager: ModuleManager,
     historyRepo: ChatHistoryRepository? = null,
+    admobNativeUnitId: String = "",
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val context = LocalContext.current
@@ -1033,52 +1034,60 @@ fun OneCoreChatScreen(
                 )
             },
             bottomBar = {
-                OneCoreComposer(
-                    value = input,
-                    onValueChange = { newVal ->
-                        val deltaLen = newVal.text.length - input.text.length
-                        if (deltaLen > 500 || newVal.text.length > 2500) {
-                            val uploadsDir = File(bridge.homeDir, "workspace/uploads").apply { mkdirs() }
-                            val fname = "pasted_${System.currentTimeMillis()}.txt"
-                            val outFile = File(uploadsDir, fname)
-                            runCatching { outFile.writeText(newVal.text) }
-                            val kb = (newVal.text.length / 1024.0)
-                            val sizeLabel = if (kb >= 1.0) String.format("%.1f KB", kb) else "${newVal.text.length} B"
-                            attachedFiles.add(
-                                AttachedUpload(
-                                    name = "$fname ($sizeLabel)",
-                                    mimeType = "text/plain",
-                                    localPath = outFile.absolutePath,
-                                )
-                            )
-                            input = TextFieldValue("")
-                        } else {
-                            input = newVal
-                        }
-                    },
-                    isRunning = isRunning,
-                    isEditing = editingIndex != null,
-                    isVoiceListening = isVoiceListening,
-                    voiceRms = voiceRms,
-                    attachedFiles = attachedFiles.toList(),
-                    enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
-                    activeAgent = activeAgent,
-                    focusRequester = composerFocus,
-                    onAttachGallery = {
-                        galleryPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AnimatedVisibility(visible = isRunning && admobNativeUnitId.isNotBlank()) {
+                        NativeAdCard(
+                            adUnitId = admobNativeUnitId,
+                            promptKey = "$currentSessionId:${messages.size}",
                         )
-                    },
-                    onAttachFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
-                    onRemoveAttachment = { path -> attachedFiles.removeAll { it.localPath == path } },
-                    onMicClick = ::launchVoiceInput,
-                    onCancelEdit = {
-                        editingIndex = null
-                        input = TextFieldValue("")
-                    },
-                    onStop = ::stopCurrentGeneration,
-                    onSend = ::sendCurrentMessage,
-                )
+                    }
+                    OneCoreComposer(
+                        value = input,
+                        onValueChange = { newVal ->
+                            val deltaLen = newVal.text.length - input.text.length
+                            if (deltaLen > 500 || newVal.text.length > 2500) {
+                                val uploadsDir = File(bridge.homeDir, "workspace/uploads").apply { mkdirs() }
+                                val fname = "pasted_${System.currentTimeMillis()}.txt"
+                                val outFile = File(uploadsDir, fname)
+                                runCatching { outFile.writeText(newVal.text) }
+                                val kb = (newVal.text.length / 1024.0)
+                                val sizeLabel = if (kb >= 1.0) String.format("%.1f KB", kb) else "${newVal.text.length} B"
+                                attachedFiles.add(
+                                    AttachedUpload(
+                                        name = "$fname ($sizeLabel)",
+                                        mimeType = "text/plain",
+                                        localPath = outFile.absolutePath,
+                                    )
+                                )
+                                input = TextFieldValue("")
+                            } else {
+                                input = newVal
+                            }
+                        },
+                        isRunning = isRunning,
+                        isEditing = editingIndex != null,
+                        isVoiceListening = isVoiceListening,
+                        voiceRms = voiceRms,
+                        attachedFiles = attachedFiles.toList(),
+                        enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
+                        activeAgent = activeAgent,
+                        focusRequester = composerFocus,
+                        onAttachGallery = {
+                            galleryPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                            )
+                        },
+                        onAttachFiles = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        onRemoveAttachment = { path -> attachedFiles.removeAll { it.localPath == path } },
+                        onMicClick = ::launchVoiceInput,
+                        onCancelEdit = {
+                            editingIndex = null
+                            input = TextFieldValue("")
+                        },
+                        onStop = ::stopCurrentGeneration,
+                        onSend = ::sendCurrentMessage,
+                    )
+                }
             },
         ) { padding ->
             Box(

@@ -12,6 +12,8 @@
 -dontwarn org.bouncycastle.**
 -dontwarn com.google.crypto.tink.**
 -keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.android.gms.**
+-keep class com.google.android.gms.ads.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.SerialName <fields>;
 }

@@ -15,6 +15,12 @@ android {
         versionCode = 2
         versionName = "0.1.1"
         ndk { abiFilters += listOf("arm64-v8a") }
+        val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-3940256099942544~3347511713"
+        val admobNativeUnitId = System.getenv("ADMOB_NATIVE_UNIT_ID")?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-3940256099942544/2247696110"
+        manifestPlaceholders["admobAppId"] = admobAppId
+        buildConfigField("String", "ADMOB_NATIVE_UNIT_ID", "\"$admobNativeUnitId\"")
     }
 
     signingConfigs {
@@ -51,7 +57,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     lint {
         disable += setOf("ExpiredTargetSdkVersion")
         abortOnError = false
@@ -68,6 +77,7 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.google.play.services.ads)
 }
 
 val buildOneCoreBridge by tasks.registering(Exec::class) {

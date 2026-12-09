@@ -31,6 +31,9 @@ jobs:
             echo "$KEYSTORE_B64" | base64 -d > app/debug.jks
           fi
       - name: Build OneCore Release APK
+        env:
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_NATIVE_UNIT_ID: ${{ secrets.ADMOB_NATIVE_UNIT_ID }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
