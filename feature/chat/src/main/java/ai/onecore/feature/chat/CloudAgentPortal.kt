@@ -135,26 +135,60 @@ internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
     else -> "https://aistudio.google.com/"
 }
 
-internal fun googleSignInUrlForAgent(kind: AgentKind): String {
-    val target = when (kind) {
-        AgentKind.ANTIGRAVITY -> "https://antigravity.google/"
-        else -> cloudUrlForAgent(kind)
-    }
-    return "https://accounts.google.com/AccountChooser?continue=${Uri.encode(target)}"
-}
+internal fun googleSignInUrlForAgent(kind: AgentKind): String = cloudUrlForAgent(kind)
 
 /**
- * Opens the system browser (Chrome) directly for 1-tap Gmail selection, matching AntiGem.
+ * Opens the system browser (Chrome) directly on the real login/OAuth URL (zero 400 error).
+ * For Antigravity, uses the Go bridge's real Google OAuth flow (/api/auth/start-login -> /api/auth/login-url).
  */
 internal fun launchDirectBrowserSignIn(context: Context, kind: AgentKind) {
     val agentKey = kind.name.lowercase()
     if (CloudAgentAccountStore.listAccounts(context, agentKey).isEmpty()) {
         CloudAgentAccountStore.addOrSelectAccount(context, agentKey, "Google Account 1")
     }
-    val url = when (kind) {
-        AgentKind.DEEPSEEK -> "https://chat.deepseek.com/"
-        else -> googleSignInUrlForAgent(kind)
+    if (kind == AgentKind.ANTIGRAVITY) {
+        Thread {
+            val bridgeAuth = BridgeProcessManager(context)
+            var oauthUrl = ""
+            runCatching {
+                val startConn = (java.net.URL("${BridgeProcessManager.BASE_URL}/api/auth/start-login").openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 4000
+                    readTimeout = 6000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    bridgeAuth.applyAuth(this)
+                }
+                startConn.outputStream.use { it.write("{}".toByteArray()) }
+                startConn.responseCode
+                repeat(8) {
+                    Thread.sleep(450)
+                    val urlConn = (java.net.URL("${BridgeProcessManager.BASE_URL}/api/auth/login-url").openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 3000
+                        readTimeout = 4000
+                        bridgeAuth.applyAuth(this)
+                    }
+                    val body = (if (urlConn.responseCode in 200..299) urlConn.inputStream else urlConn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    val u = runCatching { org.json.JSONObject(body).optString("loginUrl", "") }.getOrDefault("")
+                    if (u.isNotBlank()) {
+                        oauthUrl = u
+                        return@repeat
+                    }
+                }
+            }
+            val targetUrl = oauthUrl.ifBlank { "https://antigravity.google/" }
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
+            }
+        }.start()
+        return
     }
+    val url = cloudUrlForAgent(kind)
     runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {

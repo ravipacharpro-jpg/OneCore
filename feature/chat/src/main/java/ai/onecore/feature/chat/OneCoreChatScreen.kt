@@ -2709,36 +2709,25 @@ private fun EmptyWorkspaceState(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!isCloudSignedIn) {
-                            androidx.compose.material3.Button(
-                                onClick = onDirectSignIn,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(if (activeAgent == AgentKind.DEEPSEEK) "Sign up / Login" else "Sign in with Google", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onOpenCloudUi,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Open Cloud UI", maxLines = 1)
-                            }
-                        } else {
-                            androidx.compose.material3.Button(
-                                onClick = onOpenCloudUi,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Open Cloud UI", maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onDirectSignIn,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Switch Account", maxLines = 1)
-                            }
+                    if (!isCloudSignedIn) {
+                        androidx.compose.material3.Button(
+                            onClick = onDirectSignIn,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Sign in", maxLines = 1)
+                        }
+                    } else {
+                        androidx.compose.material3.Button(
+                            onClick = onOpenCloudUi,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Open $activeAgentName", maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = onDirectSignIn,
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text("Switch Account")
                         }
                     }
                 }
