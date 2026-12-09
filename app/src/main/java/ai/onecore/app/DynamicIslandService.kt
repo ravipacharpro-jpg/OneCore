@@ -421,9 +421,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
         }
         if (!isWakePass) {
             transitionTo(IslandState.LISTENING, "Listening...", "Speak now")
@@ -1117,9 +1116,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         fun animateToState(state: IslandState) {
             val (targetW, targetH, targetR) = when (state) {
                 IslandState.IDLE -> Triple(dpF(62f), dpF(46f), dpF(23f))
-                IslandState.LISTENING -> Triple(dpF(148f), dpF(38f), dpF(19f))
-                IslandState.THINKING -> Triple(dpF(132f), dpF(38f), dpF(19f))
-                IslandState.SPEAKING -> Triple(dpF(156f), dpF(38f), dpF(19f))
+                IslandState.LISTENING -> Triple(dpF(108f), dpF(46f), dpF(23f))
+                IslandState.THINKING -> Triple(dpF(98f), dpF(46f), dpF(23f))
+                IslandState.SPEAKING -> Triple(dpF(112f), dpF(46f), dpF(23f))
                 IslandState.MENU -> Triple(dpF(240f), dpF(44f), dpF(22f))
             }
             sizeAnimator?.cancel()
@@ -1143,17 +1142,12 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            if (currentState != IslandState.IDLE) {
+            // Only draw dark pill container for long-press MENU; keep TunTun standalone in IDLE/LISTENING/THINKING/SPEAKING
+            if (currentState == IslandState.MENU) {
                 val pad = dpF(1.2f)
                 rect.set(pad, pad, width - pad, height - pad)
                 canvas.drawRoundRect(rect, animRadius, animRadius, bgPaint)
-
-                borderPaint.color = when (currentState) {
-                    IslandState.LISTENING -> Color.parseColor("#0A84FF")
-                    IslandState.THINKING -> Color.parseColor("#BF5AF2")
-                    IslandState.SPEAKING -> Color.parseColor("#30D158")
-                    else -> Color.parseColor("#2A2D36")
-                }
+                borderPaint.color = Color.parseColor("#2A2D36")
                 canvas.drawRoundRect(rect, animRadius, animRadius, borderPaint)
             }
 
@@ -1168,16 +1162,16 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 }
                 IslandState.LISTENING -> {
                     drawCharacterEyes(canvas, dpF(30f), height / 2f, eyeOpenRatio.coerceAtLeast(0.22f), 0f, -dpF(0.6f), Color.parseColor("#64D2FF"))
-                    drawWaveBars(canvas, dpF(58f), height / 2f, 9, currentRms.coerceAtLeast(0.32f))
+                    drawWaveBars(canvas, dpF(60f), height / 2f, 7, currentRms.coerceAtLeast(0.35f))
                 }
                 IslandState.THINKING -> {
                     drawCharacterEyes(canvas, dpF(30f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, Color.parseColor("#BF5AF2"))
-                    drawWaveBars(canvas, dpF(58f), height / 2f, 7, 0.50f)
+                    drawWaveBars(canvas, dpF(60f), height / 2f, 5, 0.52f)
                 }
                 IslandState.SPEAKING -> {
-                    val bounceY = (sin(wavePhase * 1.4) * dpF(1.2f)).toFloat()
+                    val bounceY = (sin(wavePhase * 1.4) * dpF(1.4f)).toFloat()
                     drawCharacterEyes(canvas, dpF(30f), height / 2f + bounceY, eyeOpenRatio, 0f, 0f, Color.parseColor("#5CE09A"))
-                    drawWaveBars(canvas, dpF(58f), height / 2f, 10, 0.72f)
+                    drawWaveBars(canvas, dpF(60f), height / 2f, 8, 0.74f)
                 }
                 IslandState.MENU -> {
                     val w = width.toFloat()
@@ -1199,10 +1193,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             lookY: Float,
             color: Int,
         ) {
-            val isIdle = currentState == IslandState.IDLE
-            val headW = if (isIdle) dpF(44f) else dpF(32f)
-            val headH = if (isIdle) dpF(31f) else dpF(22f)
-            val headR = if (isIdle) dpF(14.5f) else dpF(10.5f)
+            val isMenu = currentState == IslandState.MENU
+            val headW = if (!isMenu) dpF(44f) else dpF(32f)
+            val headH = if (!isMenu) dpF(31f) else dpF(22f)
+            val headR = if (!isMenu) dpF(14.5f) else dpF(10.5f)
 
             // Trailing ghost wave echoes of the TunTun character behind movement
             val trailList = ghostTrail.toList()
@@ -1239,17 +1233,22 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             canvas.drawRoundRect(eyeRect, headR, headR, eyePaint)
 
             // Crisp dark outline so standalone character pops over light screens too
-            if (currentState == IslandState.IDLE) {
-                borderPaint.color = Color.parseColor("#161B22")
-                borderPaint.strokeWidth = dpF(1.5f)
+            if (currentState != IslandState.MENU) {
+                borderPaint.color = when (currentState) {
+                    IslandState.LISTENING -> Color.parseColor("#0A84FF")
+                    IslandState.THINKING -> Color.parseColor("#BF5AF2")
+                    IslandState.SPEAKING -> Color.parseColor("#30D158")
+                    else -> Color.parseColor("#161B22")
+                }
+                borderPaint.strokeWidth = dpF(1.6f)
                 canvas.drawRoundRect(eyeRect, headR, headR, borderPaint)
                 borderPaint.strokeWidth = dpF(1.1f)
             }
 
             // Expressive dark eyes inside TunTun head
-            val eyeW = if (isIdle) dpF(5.8f) else dpF(4.4f)
-            val eyeH = (if (isIdle) dpF(7.8f) else dpF(6.0f)) * openRatio.coerceIn(0.16f, 1.0f)
-            val gap = if (isIdle) dpF(5.6f) else dpF(4.2f)
+            val eyeW = if (!isMenu) dpF(5.8f) else dpF(4.4f)
+            val eyeH = (if (!isMenu) dpF(7.8f) else dpF(6.0f)) * openRatio.coerceIn(0.16f, 1.0f)
+            val gap = if (!isMenu) dpF(5.6f) else dpF(4.2f)
             val r = eyeW / 2f
             val eyeY = centerY + dpF(0.6f) + lookY
             val eyeX = centerX + lookX
