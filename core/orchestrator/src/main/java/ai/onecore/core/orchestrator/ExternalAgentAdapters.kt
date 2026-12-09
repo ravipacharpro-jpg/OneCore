@@ -168,7 +168,7 @@ class AiStudioAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                 bridge?.let { b ->
                                     put("HOME", b.homeDir.absolutePath)
                                     put("PREFIX", b.prefixDir.absolutePath)
-                                    put("PATH", "${b.prefixDir.absolutePath}/bin:${getenv("PATH").orEmpty()}")
+                                    put("PATH", "${b.prefixDir.absolutePath}/bin:${System.getenv("PATH").orEmpty()}")
                                 }
                                 if (!ghToken.isNullOrBlank()) {
                                     put("GITHUB_TOKEN", ghToken)

@@ -160,7 +160,7 @@ private class TunTunDeviceBridge(private val context: Context) {
             environment().apply {
                 put("HOME", bridge.homeDir.absolutePath)
                 put("PREFIX", bridge.prefixDir.absolutePath)
-                put("PATH", "${bridge.prefixDir.absolutePath}/bin:${getenv("PATH").orEmpty()}")
+                put("PATH", "${bridge.prefixDir.absolutePath}/bin:${System.getenv("PATH").orEmpty()}")
                 if (!ghToken.isNullOrBlank()) {
                     put("GITHUB_TOKEN", ghToken)
                     put("GH_TOKEN", ghToken)
