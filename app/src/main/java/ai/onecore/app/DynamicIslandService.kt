@@ -3,6 +3,8 @@ package ai.onecore.app
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.OneCoreAccessibilityService
+import ai.onecore.core.orchestrator.OpenCodeAdapter
+import ai.onecore.core.orchestrator.OrchestratorEvent
 import ai.onecore.core.vault.VaultRepository
 import android.animation.ValueAnimator
 import android.app.Notification
@@ -563,7 +565,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         runCatching { startActivity(intent) }
     }
 
-    private fun queryAvailableApi(prompt: String): String? {
+    private suspend fun queryAvailableApi(prompt: String): String? {
         val vault = VaultRepository(this)
         val preferred = DynamicIslandPrefs.getApiProvider(this)
         val order = if (preferred == "auto") {
@@ -584,101 +586,43 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
             if (!result.isNullOrBlank()) return result.trim()
         }
-        // Fallback to built-in OpenCode engine silently in background
+        // Fallback to built-in OpenCode engine via OpenCodeAdapter
         return callOpenCodeBridge(prompt)
     }
 
-    private fun callOpenCodeBridge(prompt: String): String? = runCatching {
+    private suspend fun callOpenCodeBridge(prompt: String): String? = runCatching {
         val bridge = BridgeProcessManager(applicationContext)
         bridge.ensureStarted()
-        val sid = voiceSessionId ?: run {
-            val createConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 5000
-                readTimeout = 15000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                bridge.applyAuth(this)
-                outputStream.use { it.write("{}".toByteArray()) }
-            }
-            if (createConn.responseCode !in 200..299) return null
-            val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
-            val newId = (createJson.optJSONObject("data") ?: createJson).optString("id")
-            if (newId.isBlank()) return null
-            voiceSessionId = newId
-            newId
-        }
-
+        val vault = VaultRepository(applicationContext)
+        val manifest = vault.manifest.value
+        val adapter = OpenCodeAdapter(bridge)
         val voiceInstruction =
             "[VOICE ASSISTANT MODE: Reply naturally and concisely in 1-2 short sentences in the user's language (Hindi/Hinglish/English) suitable for voice readout. Do NOT run tools or edit files unless explicitly asked.]\n\n$prompt"
-        val body = JSONObject().put("text", voiceInstruction).put("agent", "build")
-        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/prompt").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 5000
-            readTimeout = 25000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            bridge.applyAuth(this)
-        }
-        val prevAssistantCount = fetchAssistantMessageCount(bridge, sid)
-        OutputStreamWriter(promptConn.outputStream).use { it.write(body.toString()) }
-        if (promptConn.responseCode !in 200..299) return null
-        runCatching { promptConn.inputStream.bufferedReader().use { it.readText() } }
-
-        // Poll up to 8 seconds for OpenCode to finish generating the assistant reply
-        for (attempt in 0..15) {
-            val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 5000
-                readTimeout = 10000
-                bridge.applyAuth(this)
-            }
-            if (listConn.responseCode in 200..299) {
-                val listRaw = listConn.inputStream.bufferedReader().use { it.readText() }
-                val arr = JSONArray(listRaw)
-                var assistantCount = 0
-                var latestText = ""
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val info = item.optJSONObject("info")
-                    if (info?.optString("role") == "assistant") {
-                        assistantCount++
-                        val parts = item.optJSONArray("parts") ?: continue
-                        val text = buildString {
-                            for (p in 0 until parts.length()) {
-                                val part = parts.optJSONObject(p) ?: continue
-                                if (part.optString("type") == "text") {
-                                    append(part.optString("text"))
-                                }
-                            }
-                        }.trim()
-                        if (text.isNotBlank()) latestText = text
-                    }
+        var finalReply: String? = null
+        adapter.runPrompt(
+            prompt = voiceInstruction,
+            manifest = manifest,
+            selectedModel = null,
+            reasoningLevel = "Auto",
+            agentMode = "build",
+            existingSessionId = voiceSessionId,
+            tokenProvider = { provider -> vault.getToken(provider) },
+        ).collect { ev ->
+            when (ev) {
+                is OrchestratorEvent.SessionCreated -> voiceSessionId = ev.sessionId
+                is OrchestratorEvent.Completed -> {
+                    finalReply = ev.finalMessage.text.trim().ifBlank { null }
                 }
-                if (assistantCount > prevAssistantCount && latestText.isNotBlank()) {
-                    return latestText
+                is OrchestratorEvent.Error -> {
+                    Log.w(TAG, "OpenCodeAdapter voice error: ${ev.message}")
                 }
+                else -> Unit
             }
-            Thread.sleep(500L)
         }
-        null
+        finalReply
+    }.onFailure {
+        Log.e(TAG, "callOpenCodeBridge failed", it)
     }.getOrNull()
-
-    private fun fetchAssistantMessageCount(bridge: BridgeProcessManager, sid: String): Int = runCatching {
-        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 3000
-            readTimeout = 5000
-            bridge.applyAuth(this)
-        }
-        if (conn.responseCode !in 200..299) return 0
-        val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-        var count = 0
-        for (i in 0 until arr.length()) {
-            if (arr.optJSONObject(i)?.optJSONObject("info")?.optString("role") == "assistant") count++
-        }
-        count
-    }.getOrDefault(0)
 
     private fun callGeminiApi(apiKey: String, prompt: String): String? = runCatching {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
