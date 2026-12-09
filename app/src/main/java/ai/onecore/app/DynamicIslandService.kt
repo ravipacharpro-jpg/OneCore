@@ -1066,54 +1066,68 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             lookY: Float,
             color: Int,
         ) {
-            val eyeW = dpF(5.0f)
-            val eyeH = dpF(9.5f) * openRatio.coerceIn(0.14f, 1.0f)
-            val gap = dpF(4.2f)
-            val r = dpF(2.5f)
+            val headW = dpF(32f)
+            val headH = dpF(22f)
+            val headR = dpF(10.5f)
 
-            // Trailing ghost wave echoes behind movement
+            // Trailing ghost wave echoes of the TunTun character behind movement
             val trailList = ghostTrail.toList()
             trailList.forEachIndexed { idx, (gx, gy) ->
                 val alphaFactor = ((idx + 1).toFloat() / (trailList.size + 1)) * 0.28f
-                val waveShift = if (currentState != IslandState.IDLE) sin((wavePhase - idx * 0.7f).toDouble()).toFloat() * dpF(2.0f) else 0f
+                val waveShift = if (currentState != IslandState.IDLE) sin((wavePhase - idx * 0.7f).toDouble()).toFloat() * dpF(2.2f) else 0f
                 eyePaint.color = color
-                eyePaint.alpha = (255 * alphaFactor).toInt().coerceIn(12, 90)
+                eyePaint.alpha = (255 * alphaFactor).toInt().coerceIn(12, 85)
                 val tx = gx + waveShift
-                eyeRect.set(centerX - gap / 2f - eyeW + tx, centerY - eyeH / 2f + gy, centerX - gap / 2f + tx, centerY + eyeH / 2f + gy)
-                canvas.drawRoundRect(eyeRect, r, r, eyePaint)
-                eyeRect.set(centerX + gap / 2f + tx, centerY - eyeH / 2f + gy, centerX + gap / 2f + eyeW + tx, centerY + eyeH / 2f + gy)
-                canvas.drawRoundRect(eyeRect, r, r, eyePaint)
+                eyeRect.set(centerX - headW / 2f + tx, centerY - headH / 2f + gy, centerX + headW / 2f + tx, centerY + headH / 2f + gy)
+                canvas.drawRoundRect(eyeRect, headR, headR, eyePaint)
             }
 
+            // Soft state aura behind TunTun head
             eyePaint.color = color
+            eyePaint.alpha = if (currentState == IslandState.IDLE) 48 else 96
+            eyeRect.set(
+                centerX - headW / 2f - dpF(1.6f) + lookX * 0.4f,
+                centerY - headH / 2f - dpF(1.6f) + lookY * 0.4f,
+                centerX + headW / 2f + dpF(1.6f) + lookX * 0.4f,
+                centerY + headH / 2f + dpF(1.6f) + lookY * 0.4f,
+            )
+            canvas.drawRoundRect(eyeRect, headR + dpF(1.5f), headR + dpF(1.5f), eyePaint)
+
+            // Chubby white TunTun squircle head
+            eyePaint.color = Color.parseColor("#F5FCF8")
             eyePaint.alpha = 255
-
-            // Left eye
             eyeRect.set(
-                centerX - gap / 2f - eyeW + lookX,
-                centerY - eyeH / 2f + lookY,
-                centerX - gap / 2f + lookX,
-                centerY + eyeH / 2f + lookY,
+                centerX - headW / 2f + lookX * 0.5f,
+                centerY - headH / 2f + lookY * 0.5f,
+                centerX + headW / 2f + lookX * 0.5f,
+                centerY + headH / 2f + lookY * 0.5f,
             )
+            canvas.drawRoundRect(eyeRect, headR, headR, eyePaint)
+
+            // Expressive dark eyes inside TunTun head
+            val eyeW = dpF(4.4f)
+            val eyeH = dpF(6.0f) * openRatio.coerceIn(0.16f, 1.0f)
+            val gap = dpF(4.2f)
+            val r = dpF(2.2f)
+            val eyeY = centerY + dpF(0.6f) + lookY
+            val eyeX = centerX + lookX
+
+            eyePaint.color = Color.parseColor("#0D1114")
+            eyePaint.alpha = 255
+            eyeRect.set(eyeX - gap / 2f - eyeW, eyeY - eyeH / 2f, eyeX - gap / 2f, eyeY + eyeH / 2f)
             canvas.drawRoundRect(eyeRect, r, r, eyePaint)
 
-            // Right eye
-            eyeRect.set(
-                centerX + gap / 2f + lookX,
-                centerY - eyeH / 2f + lookY,
-                centerX + gap / 2f + eyeW + lookX,
-                centerY + eyeH / 2f + lookY,
-            )
+            eyeRect.set(eyeX + gap / 2f, eyeY - eyeH / 2f, eyeX + gap / 2f + eyeW, eyeY + eyeH / 2f)
             canvas.drawRoundRect(eyeRect, r, r, eyePaint)
 
-            // Crisp specular highlight when eyes are open
+            // Crisp white specular highlight when eyes are open
             if (openRatio > 0.55f) {
-                eyePaint.color = Color.parseColor("#E9FFF4")
-                eyePaint.alpha = 215
-                val hlR = dpF(1.05f)
-                val hlY = centerY - eyeH * 0.24f + lookY
-                canvas.drawCircle(centerX - gap / 2f - eyeW * 0.62f + lookX, hlY, hlR, eyePaint)
-                canvas.drawCircle(centerX + gap / 2f + eyeW * 0.38f + lookX, hlY, hlR, eyePaint)
+                eyePaint.color = Color.WHITE
+                eyePaint.alpha = 230
+                val hlR = dpF(0.95f)
+                val hlY = eyeY - eyeH * 0.22f
+                canvas.drawCircle(eyeX - gap / 2f - eyeW * 0.62f, hlY, hlR, eyePaint)
+                canvas.drawCircle(eyeX + gap / 2f + eyeW * 0.38f, hlY, hlR, eyePaint)
                 eyePaint.alpha = 255
             }
         }
