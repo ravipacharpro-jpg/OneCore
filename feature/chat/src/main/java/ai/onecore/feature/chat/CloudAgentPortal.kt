@@ -1,0 +1,344 @@
+package ai.onecore.feature.chat
+
+import ai.onecore.core.design.OneCoreTokens
+import ai.onecore.core.orchestrator.AgentKind
+import ai.onecore.core.orchestrator.BridgeProcessManager
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import org.json.JSONArray
+
+/**
+ * Stores multiple signed-in account labels per cloud agent (AI Studio, Codex, Antigravity).
+ */
+internal object CloudAgentAccountStore {
+    private const val PREFS = "tuntun_cloud_accounts"
+
+    fun listAccounts(context: Context, agentKey: String): List<String> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("accounts_$agentKey", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun activeAccount(context: Context, agentKey: String): String {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val active = prefs.getString("active_$agentKey", "").orEmpty()
+        return active.ifBlank { listAccounts(context, agentKey).firstOrNull().orEmpty() }
+    }
+
+    fun addOrSelectAccount(context: Context, agentKey: String, label: String) {
+        val clean = label.trim()
+        if (clean.isBlank()) return
+        val current = listAccounts(context, agentKey).toMutableList()
+        if (!current.any { it.equals(clean, ignoreCase = true) }) {
+            current.add(clean)
+        }
+        val arr = JSONArray()
+        current.forEach { arr.put(it) }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("accounts_$agentKey", arr.toString())
+            .putString("active_$agentKey", clean)
+            .apply()
+    }
+
+    fun switchAccount(context: Context, agentKey: String, label: String) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("active_$agentKey", label)
+            .apply()
+    }
+
+    fun removeAccount(context: Context, agentKey: String, label: String) {
+        val current = listAccounts(context, agentKey).filterNot { it.equals(label, ignoreCase = true) }
+        val arr = JSONArray()
+        current.forEach { arr.put(it) }
+        val nextActive = current.firstOrNull().orEmpty()
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("accounts_$agentKey", arr.toString())
+            .putString("active_$agentKey", nextActive)
+            .apply()
+    }
+}
+
+internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
+    AgentKind.AI_STUDIO -> "https://aistudio.google.com/"
+    AgentKind.CODEX -> "https://chatgpt.com/codex"
+    AgentKind.ANTIGRAVITY -> "${BridgeProcessManager.BASE_URL}/api/agy/web"
+    else -> "https://aistudio.google.com/"
+}
+
+internal fun googleSignInUrlForAgent(kind: AgentKind): String {
+    val target = cloudUrlForAgent(kind)
+    return "https://accounts.google.com/AccountChooser?continue=${android.net.Uri.encode(target)}"
+}
+
+/**
+ * Full-screen TunTun-themed Cloud UI container for AI Studio, Codex, and Antigravity.
+ * Keeps original cloud buttons & layout while applying TunTun's dark/mint theme colors,
+ * multi-account Google Sign-In switcher, and in-page Start.io ads.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+internal fun CloudAgentWebDialog(
+    kind: AgentKind,
+    initialUrl: String = cloudUrlForAgent(kind),
+    adUnitId: String = "211784580",
+    onDismiss: () -> Unit,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val agentKey = kind.name.lowercase()
+    var accounts by remember { mutableStateOf(CloudAgentAccountStore.listAccounts(context, agentKey)) }
+    var activeAccount by remember { mutableStateOf(CloudAgentAccountStore.activeAccount(context, agentKey)) }
+    var showAccountMenu by remember { mutableStateOf(false) }
+    var progress by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    val themeCss = remember {
+        """
+        (function() {
+          try {
+            var id = 'tuntun-theme-inject';
+            if (!document.getElementById(id)) {
+              var style = document.createElement('style');
+              style.id = id;
+              style.textContent = `
+                :root { color-scheme: dark !important; --tuntun-bg: #0F1419; --tuntun-surface: #182028; --tuntun-accent: #5CE09A; }
+                html, body { background-color: #0F1419 !important; color: #F1F5F9 !important; }
+                header, nav, aside, [role="navigation"], [role="banner"] {
+                  background-color: #161D24 !important;
+                  border-color: #252C36 !important;
+                }
+                a { color: #5CE09A !important; }
+                button[type="submit"], [data-testid*="send"], .mdc-button--unelevated {
+                  background-color: #5CE09A !important;
+                  color: #0F1419 !important;
+                }
+                ::-webkit-scrollbar { width: 4px; height: 4px; }
+                ::-webkit-scrollbar-thumb { background: #2D3744; border-radius: 4px; }
+              `;
+              (document.head || document.documentElement).appendChild(style);
+            }
+          } catch (e) {}
+        })();
+        """.trimIndent()
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // TunTun-themed top bar with multi-account switcher
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = kind.displayName,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = if (activeAccount.isNotBlank()) activeAccount else "Cloud UI · TunTun Theme",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Box {
+                        Surface(
+                            onClick = { showAccountMenu = true },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Accounts", modifier = Modifier.size(16.dp))
+                                Text("Accounts", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showAccountMenu,
+                            onDismissRequest = { showAccountMenu = false },
+                        ) {
+                            accounts.forEach { acct ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (acct == activeAccount) "$acct (Active)" else acct,
+                                            fontWeight = if (acct == activeAccount) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Rounded.AccountCircle, contentDescription = null) },
+                                    onClick = {
+                                        showAccountMenu = false
+                                        CloudAgentAccountStore.switchAccount(context, agentKey, acct)
+                                        activeAccount = acct
+                                        webViewRef?.loadUrl(googleSignInUrlForAgent(kind))
+                                    },
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Add / Sign in with Google") },
+                                leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+                                onClick = {
+                                    showAccountMenu = false
+                                    val nextLabel = "Google Account ${accounts.size + 1}"
+                                    CloudAgentAccountStore.addOrSelectAccount(context, agentKey, nextLabel)
+                                    accounts = CloudAgentAccountStore.listAccounts(context, agentKey)
+                                    activeAccount = CloudAgentAccountStore.activeAccount(context, agentKey)
+                                    webViewRef?.loadUrl(googleSignInUrlForAgent(kind))
+                                },
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = { webViewRef?.reload() }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            if (progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { progress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            // Original Cloud UI inside TunTun-themed WebView
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                        settings.userAgentString = settings.userAgentString.replace("; wv", "")
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                progress = newProgress
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = false
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                view?.evaluateJavascript(themeCss, null)
+                            }
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                view?.evaluateJavascript(themeCss, null)
+                            }
+                        }
+                        loadUrl(initialUrl)
+                        webViewRef = this
+                    }
+                },
+            )
+
+            // TunTun Start.io Ad docked cleanly inside Cloud UI (same as Chat)
+            if (adUnitId.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    NativeAdCard(
+                        adUnitId = adUnitId,
+                        promptKey = "cloud_${kind.name}_$activeAccount",
+                        topicHint = kind.displayName,
+                    )
+                }
+            }
+        }
+    }
+}

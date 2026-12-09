@@ -33,9 +33,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Delete
@@ -1652,39 +1653,14 @@ private fun AiAgentsSection(
     var loading by remember { mutableStateOf(true) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
 
-    var codexInstalled by remember { mutableStateOf(false) }
-    var codexRunning by remember { mutableStateOf(false) }
-    var codexInstalling by remember { mutableStateOf(false) }
+    var activeCloudPortal by remember { mutableStateOf<Pair<AgentKind, String>?>(null) }
+    var accountStoreTick by remember { mutableStateOf(0) }
 
-    var agyInstalled by remember { mutableStateOf(false) }
-    var agyVersion by remember { mutableStateOf("") }
     var agyEmail by remember { mutableStateOf("") }
-    var agyInstalling by remember { mutableStateOf(false) }
-    var agyLoggingIn by remember { mutableStateOf(false) }
 
     suspend fun refreshStatus() {
         loading = true
         withContext(Dispatchers.IO) {
-            runCatching {
-                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/status").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 5000
-                    bridgeAuth.applyAuth(this)
-                }
-                val json = JSONObject(readBridgeBody(conn))
-                codexInstalled = json.optBoolean("installed", false)
-                codexRunning = json.optBoolean("running", false)
-            }
-            runCatching {
-                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 4000
-                    readTimeout = 5000
-                    bridgeAuth.applyAuth(this)
-                }
-                val json = JSONObject(readBridgeBody(conn))
-                agyInstalled = json.optBoolean("installed", false)
-                agyVersion = json.optString("version", "")
-            }
             runCatching {
                 val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/accounts").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
@@ -1706,13 +1682,39 @@ private fun AiAgentsSection(
     val geminiConnected = manifest.providers.any { it.provider.equals("gemini", ignoreCase = true) && it.isConnected }
     val openAiConnected = manifest.providers.any { it.provider.equals("openai", ignoreCase = true) && it.isConnected }
 
+    val aiStudioAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "ai_studio") }
+    val aiStudioActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "ai_studio") }
+    val codexAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "codex") }
+    val codexActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "codex") }
+    val agyAccounts = remember(accountStoreTick, agyEmail) {
+        val list = CloudAgentAccountStore.listAccounts(context, "antigravity").toMutableList()
+        if (agyEmail.isNotBlank() && !list.any { it.equals(agyEmail, ignoreCase = true) }) {
+            list.add(0, agyEmail)
+        }
+        list
+    }
+    val agyActive = remember(accountStoreTick, agyEmail) {
+        CloudAgentAccountStore.activeAccount(context, "antigravity").ifBlank { agyEmail }
+    }
+
+    activeCloudPortal?.let { (portalKind, portalUrl) ->
+        CloudAgentWebDialog(
+            kind = portalKind,
+            initialUrl = portalUrl,
+            onDismiss = {
+                activeCloudPortal = null
+                accountStoreTick++
+            },
+        )
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (loading) "Checking live bridge status..." else "Choose an AI engine or configure credentials.",
+            text = if (loading) "Syncing cloud accounts..." else "Cloud UIs use TunTun theme colors + in-chat ads.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
@@ -1733,8 +1735,9 @@ private fun AiAgentsSection(
     }
 
     AgentIntegrationCard(
+        icon = Icons.Rounded.Terminal,
         title = "OpenCode",
-        subtitle = "Primary autonomous coding engine with local Linux & MCP tools",
+        subtitle = "Primary autonomous coding engine with local Linux, ADB & MCP tools",
         statusText = if (openCodeInstalled) "Installed" else "Not installed",
         statusPositive = openCodeInstalled,
         isSelected = activeAgent == AgentKind.OPENCODE,
@@ -1746,160 +1749,124 @@ private fun AiAgentsSection(
     )
 
     AgentIntegrationCard(
+        icon = Icons.Rounded.Cloud,
         title = "Google AI Studio",
-        subtitle = "Direct Gemini API inside TunTun chat using your Gemini API key",
-        statusText = if (geminiConnected) "API Key Connected" else "Gemini Key Needed",
-        statusPositive = geminiConnected,
+        subtitle = "Cloud AI Studio UI in TunTun theme + multi-account Google Sign-In",
+        statusText = when {
+            aiStudioActive.isNotBlank() -> aiStudioActive
+            geminiConnected -> "API Key Connected"
+            else -> "Cloud Ready"
+        },
+        statusPositive = aiStudioActive.isNotBlank() || geminiConnected,
         isSelected = activeAgent == AgentKind.AI_STUDIO,
-        primaryLabel = if (activeAgent == AgentKind.AI_STUDIO) "Active" else "Use AI Studio",
-        primaryEnabled = activeAgent != AgentKind.AI_STUDIO,
-        onPrimaryClick = { onSelectAgent(AgentKind.AI_STUDIO) },
-        secondaryLabel = if (geminiConnected) "Update Key" else "Add Key",
-        onSecondaryClick = { onRequestToken("gemini") },
-    )
-
-    AgentIntegrationCard(
-        title = "OpenAI Codex",
-        subtitle = "Codex CLI App-Server via Go bridge (/api/codex)",
-        statusText = when {
-            codexInstalling -> "Installing Codex CLI..."
-            codexRunning -> "Running"
-            codexInstalled -> "Installed"
-            else -> "CLI Not Installed"
+        accounts = aiStudioAccounts,
+        activeAccount = aiStudioActive,
+        onSwitchAccount = { acct ->
+            CloudAgentAccountStore.switchAccount(context, "ai_studio", acct)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
         },
-        statusPositive = codexInstalled,
-        isSelected = activeAgent == AgentKind.CODEX,
-        primaryLabel = when {
-            !codexInstalled -> if (codexInstalling) "Installing..." else "Install CLI"
-            activeAgent == AgentKind.CODEX -> "Active"
-            else -> "Use Codex"
+        onAddAccount = {
+            val label = "Google Account ${aiStudioAccounts.size + 1}"
+            CloudAgentAccountStore.addOrSelectAccount(context, "ai_studio", label)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
         },
-        primaryEnabled = if (!codexInstalled) !codexInstalling else activeAgent != AgentKind.CODEX,
-        onPrimaryClick = {
-            if (!codexInstalled) {
-                codexInstalling = true
-                actionStatus = "Installing OpenAI Codex CLI via bridge..."
-                scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/cli/install").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "POST"
-                                connectTimeout = 5000
-                                readTimeout = 15000
-                                doOutput = true
-                                setRequestProperty("Content-Type", "application/json")
-                                bridgeAuth.applyAuth(this)
-                            }
-                            conn.outputStream.use { it.write("{}".toByteArray()) }
-                            formatBridgeStatus(readBridgeBody(conn), "Codex install started")
-                        }.getOrElse { it.message ?: "Install request failed" }
-                    }
-                    codexInstalling = false
-                    actionStatus = msg
-                    refreshStatus()
-                }
-            } else {
-                onSelectAgent(AgentKind.CODEX)
-            }
-        },
-        secondaryLabel = if (openAiConnected) "OpenAI Key ✓" else "API Key",
-        onSecondaryClick = { onRequestToken("openai") },
-    )
-
-    AgentIntegrationCard(
-        title = "Google Antigravity",
-        subtitle = "AGY Hub & CLI integration (port ${BridgeProcessManager.HUB_PORT})",
-        statusText = when {
-            agyInstalling -> "Installing agy CLI..."
-            agyLoggingIn -> "Waiting for Google Sign-In..."
-            agyInstalled && agyEmail.isNotBlank() -> "Signed in: $agyEmail"
-            agyInstalled -> "Installed${if (agyVersion.isNotBlank()) " ($agyVersion)" else ""} · Sign in needed"
-            else -> "CLI Not Installed"
-        },
-        statusPositive = agyInstalled && agyEmail.isNotBlank(),
-        isSelected = activeAgent == AgentKind.ANTIGRAVITY,
-        primaryLabel = when {
-            !agyInstalled -> if (agyInstalling) "Installing..." else "Install CLI"
-            activeAgent == AgentKind.ANTIGRAVITY -> "Active"
-            else -> "Use Antigravity"
-        },
-        primaryEnabled = if (!agyInstalled) !agyInstalling else activeAgent != AgentKind.ANTIGRAVITY,
-        onPrimaryClick = {
-            if (!agyInstalled) {
-                agyInstalling = true
-                actionStatus = "Installing Google Antigravity CLI via bridge..."
-                scope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        runCatching {
-                            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli/install").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "POST"
-                                connectTimeout = 5000
-                                readTimeout = 15000
-                                doOutput = true
-                                setRequestProperty("Content-Type", "application/json")
-                                bridgeAuth.applyAuth(this)
-                            }
-                            conn.outputStream.use { it.write("{}".toByteArray()) }
-                            formatBridgeStatus(readBridgeBody(conn), "Antigravity CLI install started")
-                        }.getOrElse { it.message ?: "Install request failed" }
-                    }
-                    agyInstalling = false
-                    actionStatus = msg
-                    refreshStatus()
-                }
-            } else {
-                onSelectAgent(AgentKind.ANTIGRAVITY)
-            }
-        },
-        secondaryLabel = if (agyEmail.isNotBlank()) "Switch Google" else "Google Sign-In",
+        primaryLabel = "Open Cloud UI",
+        primaryEnabled = true,
+        onPrimaryClick = { activeCloudPortal = AgentKind.AI_STUDIO to cloudUrlForAgent(AgentKind.AI_STUDIO) },
+        secondaryLabel = "Sign in with Google",
         onSecondaryClick = {
-            agyLoggingIn = true
-            actionStatus = "Starting Google Antigravity login..."
-            scope.launch {
-                val loginUrl = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val startConn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/start-login").openConnection() as HttpURLConnection).apply {
-                            requestMethod = "POST"
-                            connectTimeout = 5000
-                            readTimeout = 8000
-                            doOutput = true
-                            setRequestProperty("Content-Type", "application/json")
-                            bridgeAuth.applyAuth(this)
-                        }
-                        startConn.outputStream.use { it.write("{}".toByteArray()) }
-                        readBridgeBody(startConn)
-                        var foundUrl = ""
-                        repeat(10) {
-                            delay(500)
-                            val urlConn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/login-url").openConnection() as HttpURLConnection).apply {
-                                connectTimeout = 4000
-                                readTimeout = 5000
-                                bridgeAuth.applyAuth(this)
-                            }
-                            val res = JSONObject(readBridgeBody(urlConn))
-                            val u = res.optString("loginUrl", "")
-                            if (u.isNotBlank()) {
-                                foundUrl = u
-                                return@repeat
-                            }
-                        }
-                        foundUrl
-                    }.getOrDefault("")
-                }
-                agyLoggingIn = false
-                if (loginUrl.isNotBlank()) {
-                    actionStatus = "Opening Google sign-in in browser..."
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)))
-                    }
-                } else {
-                    actionStatus = "Login URL not ready. Ensure agy CLI is installed and bridge is running."
-                }
+            if (aiStudioAccounts.isEmpty()) {
+                CloudAgentAccountStore.addOrSelectAccount(context, "ai_studio", "Google Account 1")
+                accountStoreTick++
             }
+            activeCloudPortal = AgentKind.AI_STUDIO to googleSignInUrlForAgent(AgentKind.AI_STUDIO)
+        },
+        tertiaryLabel = if (geminiConnected) "API Key ✓" else "Use in Chat (API Key)",
+        onTertiaryClick = {
+            if (geminiConnected) onSelectAgent(AgentKind.AI_STUDIO) else onRequestToken("gemini")
         },
     )
 
     AgentIntegrationCard(
+        icon = Icons.Rounded.Code,
+        title = "OpenAI Codex",
+        subtitle = "Cloud Codex UI in TunTun theme + multi-account Google Sign-In",
+        statusText = when {
+            codexActive.isNotBlank() -> codexActive
+            openAiConnected -> "API Key Connected"
+            else -> "Cloud Ready"
+        },
+        statusPositive = codexActive.isNotBlank() || openAiConnected,
+        isSelected = activeAgent == AgentKind.CODEX,
+        accounts = codexAccounts,
+        activeAccount = codexActive,
+        onSwitchAccount = { acct ->
+            CloudAgentAccountStore.switchAccount(context, "codex", acct)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+        },
+        onAddAccount = {
+            val label = "Google Account ${codexAccounts.size + 1}"
+            CloudAgentAccountStore.addOrSelectAccount(context, "codex", label)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+        },
+        primaryLabel = "Open Cloud UI",
+        primaryEnabled = true,
+        onPrimaryClick = { activeCloudPortal = AgentKind.CODEX to cloudUrlForAgent(AgentKind.CODEX) },
+        secondaryLabel = "Sign in with Google",
+        onSecondaryClick = {
+            if (codexAccounts.isEmpty()) {
+                CloudAgentAccountStore.addOrSelectAccount(context, "codex", "Google Account 1")
+                accountStoreTick++
+            }
+            activeCloudPortal = AgentKind.CODEX to googleSignInUrlForAgent(AgentKind.CODEX)
+        },
+        tertiaryLabel = if (openAiConnected) "Use in Chat" else "OpenAI API Key",
+        onTertiaryClick = {
+            if (openAiConnected) onSelectAgent(AgentKind.CODEX) else onRequestToken("openai")
+        },
+    )
+
+    AgentIntegrationCard(
+        icon = Icons.Rounded.Hub,
+        title = "Google Antigravity",
+        subtitle = "Cloud Antigravity UI in TunTun theme + multi-account Google Sign-In",
+        statusText = if (agyActive.isNotBlank()) agyActive else "Cloud Ready",
+        statusPositive = agyActive.isNotBlank(),
+        isSelected = activeAgent == AgentKind.ANTIGRAVITY,
+        accounts = agyAccounts,
+        activeAccount = agyActive,
+        onSwitchAccount = { acct ->
+            CloudAgentAccountStore.switchAccount(context, "antigravity", acct)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+        },
+        onAddAccount = {
+            val label = "Google Account ${agyAccounts.size + 1}"
+            CloudAgentAccountStore.addOrSelectAccount(context, "antigravity", label)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+        },
+        primaryLabel = "Open Cloud UI",
+        primaryEnabled = true,
+        onPrimaryClick = { activeCloudPortal = AgentKind.ANTIGRAVITY to cloudUrlForAgent(AgentKind.ANTIGRAVITY) },
+        secondaryLabel = "Sign in with Google",
+        onSecondaryClick = {
+            if (agyAccounts.isEmpty()) {
+                CloudAgentAccountStore.addOrSelectAccount(context, "antigravity", "Google Account 1")
+                accountStoreTick++
+            }
+            activeCloudPortal = AgentKind.ANTIGRAVITY to googleSignInUrlForAgent(AgentKind.ANTIGRAVITY)
+        },
+        tertiaryLabel = "Use in Chat",
+        onTertiaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
+    )
+
+    AgentIntegrationCard(
+        icon = Icons.Rounded.SmartToy,
         title = "FreeBuff",
         subtitle = "One-tap free agent setup inside TunTun terminal",
         statusText = freeBuffStatus ?: "Ready to launch / setup",
@@ -1915,16 +1882,23 @@ private fun AiAgentsSection(
 
 @Composable
 private fun AgentIntegrationCard(
+    icon: ImageVector,
     title: String,
     subtitle: String,
     statusText: String,
     statusPositive: Boolean,
     isSelected: Boolean,
+    accounts: List<String> = emptyList(),
+    activeAccount: String = "",
+    onSwitchAccount: ((String) -> Unit)? = null,
+    onAddAccount: (() -> Unit)? = null,
     primaryLabel: String,
     primaryEnabled: Boolean,
     onPrimaryClick: () -> Unit,
     secondaryLabel: String,
     onSecondaryClick: () -> Unit,
+    tertiaryLabel: String? = null,
+    onTertiaryClick: (() -> Unit)? = null,
 ) {
     Surface(
         shape = OneCoreTokens.Radii.Card,
@@ -1945,7 +1919,7 @@ private fun AgentIntegrationCard(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = icon,
                         contentDescription = null,
                         tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
@@ -1964,6 +1938,42 @@ private fun AgentIntegrationCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (accounts.isNotEmpty() && onSwitchAccount != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    accounts.take(3).forEach { acct ->
+                        val active = acct == activeAccount
+                        Surface(
+                            onClick = { onSwitchAccount(acct) },
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Text(acct, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    if (onAddAccount != null) {
+                        Surface(
+                            onClick = onAddAccount,
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text("+ Add", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                        }
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1973,13 +1983,21 @@ private fun AgentIntegrationCard(
                     enabled = primaryEnabled,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(primaryLabel)
+                    Text(primaryLabel, maxLines = 1)
                 }
                 OutlinedButton(
                     onClick = onSecondaryClick,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(secondaryLabel)
+                    Text(secondaryLabel, maxLines = 1)
+                }
+            }
+            if (tertiaryLabel != null && onTertiaryClick != null) {
+                TextButton(
+                    onClick = onTertiaryClick,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(tertiaryLabel)
                 }
             }
         }
