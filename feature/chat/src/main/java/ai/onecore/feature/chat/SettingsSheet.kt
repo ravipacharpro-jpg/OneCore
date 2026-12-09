@@ -1698,6 +1698,8 @@ private fun AiAgentsSection(
     }
     val deepSeekAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "deepseek") }
     val deepSeekActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "deepseek") }
+    val geminiWebAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "gemini_web") }
+    val geminiWebActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "gemini_web") }
 
     activeCloudPortal?.let { (portalKind, portalUrl) ->
         CloudAgentWebDialog(
@@ -1900,6 +1902,41 @@ private fun AiAgentsSection(
         },
         tertiaryLabel = "Use in Chat",
         onTertiaryClick = { onSelectAgent(AgentKind.DEEPSEEK) },
+    )
+
+    AgentIntegrationCard(
+        icon = Icons.Rounded.VolumeUp,
+        title = "Gemini (Cloud & Live Voice)",
+        subtitle = "Login-based Gemini UI + Live Voice mic in TunTun theme + ADB/Files/GitHub Tools",
+        statusText = if (geminiWebActive.isNotBlank()) geminiWebActive else "Login & Voice Ready",
+        statusPositive = geminiWebActive.isNotBlank(),
+        isSelected = activeAgent == AgentKind.GEMINI_WEB,
+        accounts = geminiWebAccounts,
+        activeAccount = geminiWebActive,
+        onSwitchAccount = { acct ->
+            CloudAgentAccountStore.switchAccount(context, "gemini_web", acct)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+        },
+        onAddAccount = {
+            val label = "Google Account ${geminiWebAccounts.size + 1}"
+            CloudAgentAccountStore.addOrSelectAccount(context, "gemini_web", label)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+        },
+        primaryLabel = "Open Cloud UI",
+        primaryEnabled = true,
+        onPrimaryClick = { activeCloudPortal = AgentKind.GEMINI_WEB to cloudUrlForAgent(AgentKind.GEMINI_WEB) },
+        secondaryLabel = "Sign in with Google",
+        onSecondaryClick = {
+            if (geminiWebAccounts.isEmpty()) {
+                CloudAgentAccountStore.addOrSelectAccount(context, "gemini_web", "Google Account 1")
+                accountStoreTick++
+            }
+            activeCloudPortal = AgentKind.GEMINI_WEB to googleSignInUrlForAgent(AgentKind.GEMINI_WEB)
+        },
+        tertiaryLabel = "Use in Chat",
+        onTertiaryClick = { onSelectAgent(AgentKind.GEMINI_WEB) },
     )
 
     AgentIntegrationCard(

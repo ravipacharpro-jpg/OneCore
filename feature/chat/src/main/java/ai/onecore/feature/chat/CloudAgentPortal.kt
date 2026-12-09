@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -119,6 +120,7 @@ internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
     AgentKind.CODEX -> "https://chatgpt.com/codex"
     AgentKind.ANTIGRAVITY -> "${BridgeProcessManager.BASE_URL}/api/agy/web"
     AgentKind.DEEPSEEK -> "https://chat.deepseek.com/"
+    AgentKind.GEMINI_WEB -> "https://gemini.google.com/"
     else -> "https://aistudio.google.com/"
 }
 
@@ -376,6 +378,15 @@ internal fun CloudAgentWebDialog(
                         webChromeClient = object : WebChromeClient() {
                             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                 progress = newProgress
+                            }
+
+                            override fun onPermissionRequest(request: PermissionRequest?) {
+                                val res = request?.resources ?: return
+                                if (res.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+                                    request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                                } else {
+                                    request.deny()
+                                }
                             }
                         }
                         webViewClient = object : WebViewClient() {

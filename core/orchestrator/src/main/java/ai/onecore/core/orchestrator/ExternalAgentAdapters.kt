@@ -514,3 +514,33 @@ class DeepSeekAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         )
     }.flowOn(Dispatchers.IO)
 }
+
+/**
+ * Gemini Cloud Web adapter — opens gemini.google.com inside TunTun with Live Voice mic support,
+ * TunTun theme, multi-account Google Sign-In, Start.io ads, and Device Tools (ADB/Files/GitHub).
+ */
+class GeminiWebAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
+    override val kind = AgentKind.GEMINI_WEB
+
+    override fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
+        reasoningLevel: String,
+        agentMode: String,
+        existingSessionId: String?,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = flow {
+        val step = AgentStep(title = "Gemini Cloud & Voice", detail = "Login-based Cloud UI + Mic + TunTun Tools", state = TaskStepState.COMPLETED)
+        emit(OrchestratorEvent.StepUpdate(step))
+        emit(
+            OrchestratorEvent.Completed(
+                ChatMessage(
+                    isUser = false,
+                    agent = kind,
+                    text = "Gemini runs via **Login Cloud UI + Live Voice** (no API key needed).\n\nOpen **Settings → AI Agents → Gemini → Open Cloud UI** to log in, switch Google accounts, use Live Voice, and run **Device Tools (ADB · Files · GitHub)**.",
+                )
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+}
