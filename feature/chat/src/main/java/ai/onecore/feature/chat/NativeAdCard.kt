@@ -60,12 +60,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.google.android.gms.ads.AdListener
-import com.google.android.gms.ads.AdLoader
-import com.google.android.gms.ads.AdRequest
-import com.google.android.gms.ads.nativead.NativeAd
-import com.google.android.gms.ads.nativead.NativeAdOptions
-import com.google.android.gms.ads.nativead.NativeAdView
+import com.startapp.sdk.ads.nativead.NativeAdDetails
+import com.startapp.sdk.ads.nativead.NativeAdPreferences
+import com.startapp.sdk.ads.nativead.StartAppNativeAd
+import com.startapp.sdk.adsbase.Ad
+import com.startapp.sdk.adsbase.adlisteners.AdEventListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -84,7 +83,7 @@ internal fun NativeAdCard(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    var loadedAd by remember { mutableStateOf<NativeAd?>(null) }
+    var loadedAd by remember { mutableStateOf<NativeAdDetails?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var elapsedSec by remember(promptKey) { mutableIntStateOf(0) }
 
@@ -105,33 +104,33 @@ internal fun NativeAdCard(
     LaunchedEffect(adUnitId, promptKey, refreshTick) {
         if (adUnitId.isBlank()) return@LaunchedEffect
         runCatching {
-            val loader = AdLoader.Builder(context, adUnitId)
-                .forNativeAd { ad ->
-                    loadedAd?.destroy()
-                    loadedAd = ad
-                }
-                .withNativeAdOptions(
-                    NativeAdOptions.Builder()
-                        .setAdChoicesPlacement(NativeAdOptions.ADCHOICES_TOP_RIGHT)
-                        .build(),
-                )
-                .withAdListener(
-                    object : AdListener() {
-                        override fun onAdFailedToLoad(err: com.google.android.gms.ads.LoadAdError) {
-                            android.util.Log.w("NativeAdCard", "Ad failed: code=${err.code} msg=${err.message}")
+            val nativeAd = StartAppNativeAd(context)
+            val prefs = NativeAdPreferences().apply {
+                adsNumber = 1
+                isAutoBitmapDownload = true
+            }
+            nativeAd.loadAd(
+                prefs,
+                object : AdEventListener {
+                    override fun onReceiveAd(ad: Ad) {
+                        val first = nativeAd.nativeAds?.firstOrNull()
+                        if (first != null) {
+                            loadedAd?.unregisterView()
+                            loadedAd = first
                         }
-                    },
-                )
-                .build()
-            val reqBuilder = AdRequest.Builder()
-            extractAdKeywords(topicHint).forEach { kw -> reqBuilder.addKeyword(kw) }
-            loader.loadAd(reqBuilder.build())
+                    }
+
+                    override fun onFailedToReceiveAd(ad: Ad?) {
+                        android.util.Log.w("NativeAdCard", "Start.io ad failed: ${ad?.errorMessage}")
+                    }
+                },
+            )
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            loadedAd?.destroy()
+            loadedAd?.unregisterView()
             loadedAd = null
         }
     }
@@ -283,13 +282,6 @@ internal fun NativeAdCard(
                         val density = ctx.resources.displayMetrics.density
                         fun dp(v: Int) = (v * density).toInt()
 
-                        val adView = NativeAdView(ctx).apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.WRAP_CONTENT,
-                            )
-                        }
-
                         val row = LinearLayout(ctx).apply {
                             orientation = LinearLayout.HORIZONTAL
                             gravity = Gravity.CENTER_VERTICAL
@@ -350,42 +342,45 @@ internal fun NativeAdCard(
                         row.addView(iconView)
                         row.addView(textCol)
                         row.addView(ctaView)
-                        adView.addView(row)
-
-                        adView.iconView = iconView
-                        adView.headlineView = headlineView
-                        adView.bodyView = subView
-                        adView.callToActionView = ctaView
-                        adView
+                        row.tag = Triple(iconView, Pair(headlineView, subView), ctaView)
+                        row
                     },
-                    update = { adView ->
-                        (adView.headlineView as? TextView)?.apply {
-                            text = ad.headline ?: "Ad"
+                    update = { row ->
+                        @Suppress("UNCHECKED_CAST")
+                        val views = row.tag as? Triple<ImageView, Pair<TextView, TextView>, TextView>
+                        val iconView = views?.first
+                        val headlineView = views?.second?.first
+                        val subView = views?.second?.second
+                        val ctaView = views?.third
+
+                        headlineView?.apply {
+                            text = ad.title?.takeIf { it.isNotBlank() } ?: "Sponsored"
                             setTextColor(onSurfaceColor)
                         }
-                        (adView.bodyView as? TextView)?.apply {
-                            val sub = ad.advertiser?.takeIf { it.isNotBlank() } ?: ad.body.orEmpty()
+                        subView?.apply {
+                            val sub = ad.description?.takeIf { it.isNotBlank() } ?: ad.category.orEmpty()
                             text = if (sub.isNotBlank()) "Ad · $sub" else "Ad"
                             setTextColor(mutedColor)
                         }
-                        (adView.iconView as? ImageView)?.apply {
-                            val drawable = ad.icon?.drawable
-                            if (drawable != null) {
-                                setImageDrawable(drawable)
+                        iconView?.apply {
+                            val bmp = ad.imageBitmap ?: ad.secondaryImageBitmap
+                            if (bmp != null) {
+                                setImageBitmap(bmp)
                                 visibility = android.view.View.VISIBLE
                             } else {
                                 visibility = android.view.View.GONE
                             }
                         }
-                        (adView.callToActionView as? TextView)?.apply {
-                            text = ad.callToAction ?: "Open"
+                        ctaView?.apply {
+                            text = ad.callToAction?.takeIf { it.isNotBlank() } ?: "Open"
                             setTextColor(onPrimaryArgb)
                             background = GradientDrawable().apply {
                                 cornerRadius = 999f
                                 setColor(primaryArgb)
                             }
                         }
-                        adView.setNativeAd(ad)
+                        val clickable = listOfNotNull<android.view.View>(row, ctaView)
+                        ad.registerViewForInteraction(row, clickable)
                     },
                 )
             }

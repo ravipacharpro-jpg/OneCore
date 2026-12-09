@@ -25,19 +25,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.google.android.gms.ads.MobileAds
-import com.google.android.gms.ads.RequestConfiguration
+import com.startapp.sdk.adsbase.StartAppAd
+import com.startapp.sdk.adsbase.StartAppSDK
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching {
-            MobileAds.setRequestConfiguration(
-                RequestConfiguration.Builder()
-                    .setTestDeviceIds(listOf("967D06531A025103D88B14DA24D43CAE"))
-                    .build()
-            )
-            MobileAds.initialize(this) {}
+            StartAppSDK.init(this, BuildConfig.STARTIO_APP_ID, false)
+            StartAppAd.disableSplash()
         }
         enableEdgeToEdge()
         setContent {
@@ -85,7 +81,7 @@ class MainActivity : ComponentActivity() {
                     bridge = bridge,
                     moduleManager = moduleManager,
                     historyRepo = historyRepo,
-                    admobNativeUnitId = BuildConfig.ADMOB_NATIVE_UNIT_ID,
+                    admobNativeUnitId = BuildConfig.STARTIO_APP_ID,
                 )
             }
         }
