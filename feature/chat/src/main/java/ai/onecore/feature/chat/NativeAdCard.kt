@@ -94,7 +94,7 @@ internal fun NativeAdCard(
                 .withAdListener(
                     object : AdListener() {
                         override fun onAdFailedToLoad(err: com.google.android.gms.ads.LoadAdError) {
-                            // Keep previous ad or stay hidden silently if none loaded
+                            android.util.Log.w("NativeAdCard", "Ad failed: code=${err.code} msg=${err.message}")
                         }
                     },
                 )
@@ -141,23 +141,64 @@ internal fun NativeAdCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (ad == null) {
+                val featured = remember(topicHint, promptKey) { pickSingleContextualResource(topicHint) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Sponsored · Processing task...",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = timerLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .androidx.compose.foundation.layout.width(36.dp)
+                            .background(
+                                color = primaryColor.copy(alpha = 0.16f),
+                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                            ),
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        Text(
+                            text = featured.badge,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = primaryColor,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = featured.title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "Sponsored · ${featured.subtitle} · $timerLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = primaryColor,
+                    ) {
+                        Text(
+                            text = "Visit",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             } else {
                 AndroidView(
@@ -272,37 +313,6 @@ internal fun NativeAdCard(
                 },
             )
             }
-            val suggestions = remember(topicHint) { matchContextualResources(topicHint) }
-            if (suggestions.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 10.dp, end = 10.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    suggestions.take(3).forEach { (label, url) ->
-                        Surface(
-                            onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }
-                            },
-                            shape = OneCoreTokens.Radii.Pill,
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, borderColor),
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = primaryColor,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            )
-                        }
-                    }
-                }
-            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -320,26 +330,45 @@ internal fun NativeAdCard(
     }
 }
 
-private fun matchContextualResources(hint: String): List<Pair<String, String>> {
+private data class ContextualResourceItem(
+    val badge: String,
+    val title: String,
+    val subtitle: String,
+    val url: String,
+)
+
+private fun pickSingleContextualResource(hint: String): ContextualResourceItem {
     val q = hint.lowercase()
-    if (q.isBlank()) return emptyList()
-    val out = mutableListOf<Pair<String, String>>()
-    if (q.contains("host") || q.contains("deploy") || q.contains("server") || q.contains("bot") || q.contains("telegram") || q.contains("free")) {
-        out.add("Render Free" to "https://render.com")
-        out.add("Vercel" to "https://vercel.com")
-        out.add("Railway" to "https://railway.app")
+    return when {
+        q.contains("bot") || q.contains("telegram") -> ContextualResourceItem(
+            badge = "R",
+            title = "Render — Free Bot Hosting",
+            subtitle = "Deploy Telegram & Node bots",
+            url = "https://render.com",
+        )
+        q.contains("host") || q.contains("deploy") || q.contains("free") -> ContextualResourceItem(
+            badge = "V",
+            title = "Vercel — Instant Free Deploy",
+            subtitle = "Zero-config web & API hosting",
+            url = "https://vercel.com",
+        )
+        q.contains("vps") || q.contains("server") || q.contains("linux") || q.contains("docker") -> ContextualResourceItem(
+            badge = "D",
+            title = "DigitalOcean — Cloud VPS",
+            subtitle = "Fast Linux droplets & containers",
+            url = "https://www.digitalocean.com",
+        )
+        q.contains("domain") || q.contains("site") || q.contains("web") -> ContextualResourceItem(
+            badge = "C",
+            title = "Cloudflare — Domains & DNS",
+            subtitle = "Free SSL, CDN & Workers",
+            url = "https://www.cloudflare.com",
+        )
+        else -> ContextualResourceItem(
+            badge = "O",
+            title = "OpenRouter — Unified AI APIs",
+            subtitle = "Access top coding models fast",
+            url = "https://openrouter.ai",
+        )
     }
-    if (q.contains("vps") || q.contains("cloud") || q.contains("linux") || q.contains("docker")) {
-        out.add("DigitalOcean" to "https://www.digitalocean.com")
-        out.add("Cloudflare" to "https://www.cloudflare.com")
-    }
-    if (q.contains("domain") || q.contains("site") || q.contains("web")) {
-        out.add("Cloudflare DNS" to "https://dash.cloudflare.com")
-        out.add("Hostinger" to "https://www.hostinger.com")
-    }
-    if (q.contains("api") || q.contains("ai") || q.contains("model") || q.contains("gemini") || q.contains("key")) {
-        out.add("OpenRouter" to "https://openrouter.ai")
-        out.add("Google AI Studio" to "https://aistudio.google.com")
-    }
-    return out.distinctBy { it.first }
 }

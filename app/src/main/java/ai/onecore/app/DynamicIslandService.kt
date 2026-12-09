@@ -267,8 +267,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            // Sit cleanly below the status bar / punch-hole so system bar doesn't swallow taps
-            y = getStatusBarHeight() + dp(4)
+            // Sit cleanly in the top status-bar area like iPhone Dynamic Island without covering app header
+            y = dp(4)
         }
         val view = DynamicIslandView(this)
         layoutParams = lp
