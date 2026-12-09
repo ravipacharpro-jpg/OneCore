@@ -79,7 +79,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     private var currentState = IslandState.IDLE
     private var awaitingCommandAfterWake = false
     private var voiceSessionId: String? = null
-    private var statusText = "OneCore"
+    private var statusText = "TunTun"
     private var subText = ""
     private var currentRms = 0f
 
@@ -151,7 +151,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                             awaitingCommandAfterWake = true
                             startListening(isWakePass = false)
                         } else if (currentState == IslandState.SPEAKING) {
-                            transitionTo(IslandState.IDLE, "OneCore", "")
+                            transitionTo(IslandState.IDLE, "TunTun", "")
                             if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
                                 scheduleWakeListening(1200L)
                             }
@@ -162,7 +162,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
                     mainHandler.post {
-                        transitionTo(IslandState.IDLE, "OneCore", "")
+                        transitionTo(IslandState.IDLE, "TunTun", "")
                     }
                 }
             })
@@ -226,7 +226,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             if (nm != null && nm.getNotificationChannel(channelId) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(channelId, "OneCore Dynamic Island", NotificationManager.IMPORTANCE_LOW)
+                    NotificationChannel(channelId, "TunTun Dynamic Island", NotificationManager.IMPORTANCE_LOW)
                 )
             }
         }
@@ -251,7 +251,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             Notification.Builder(this)
         }
         val notif = builder
-            .setContentTitle("OneCore Voice Island")
+            .setContentTitle("TunTun Voice Island")
             .setContentText("Tap pill or say \"${DynamicIslandPrefs.getWakeWord(this)}\"")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
@@ -383,7 +383,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                         transitionTo(IslandState.SPEAKING, "Voice", msg)
                         mainHandler.postDelayed({
                             if (currentState == IslandState.SPEAKING) {
-                                transitionTo(IslandState.IDLE, "OneCore", "")
+                                transitionTo(IslandState.IDLE, "TunTun", "")
                                 if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
                                     scheduleWakeListening(1200L)
                                 }
@@ -431,7 +431,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
     private fun handleSpeechResult(spoken: String, isWakePass: Boolean) {
         if (spoken.isBlank()) {
-            transitionTo(IslandState.IDLE, "OneCore", "")
+            transitionTo(IslandState.IDLE, "TunTun", "")
             if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) scheduleWakeListening(1200L)
             return
         }
@@ -472,8 +472,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
             lower.contains("open app") || lower.contains("onecore kholo") || lower.contains("app kholo") -> {
                 openMainApp()
-                transitionTo(IslandState.SPEAKING, "Opening OneCore", command)
-                speak("OneCore open kar raha hoon.")
+                transitionTo(IslandState.SPEAKING, "Opening TunTun", command)
+                speak("TunTun open kar raha hoon.")
                 return
             }
             lower.contains("wifi") || lower.contains("wi-fi") -> {
@@ -505,8 +505,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
             lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya") -> {
                 if (!OneCoreAccessibilityService.isEnabled()) {
-                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
-                    speak("Screen padhne ke liye Android Accessibility me OneCore Voice Control on karein.")
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable TunTun Voice Control")
+                    speak("Screen padhne ke liye Android Accessibility me TunTun Voice Control on karein.")
                     return
                 }
                 val summary = OneCoreAccessibilityService.readScreenSummary().ifBlank { "Screen par koi readable text nahi mila." }
@@ -516,21 +516,21 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
             lower == "back" || lower.contains("go back") || lower.contains("peeche jao") -> {
                 if (OneCoreAccessibilityService.performBack()) {
-                    transitionTo(IslandState.IDLE, "OneCore", "")
+                    transitionTo(IslandState.IDLE, "TunTun", "")
                 } else {
-                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable TunTun Voice Control")
                     speak("Back action ke liye Accessibility permission on karein.")
                 }
                 return
             }
             lower == "home" || lower.contains("go home") || lower.contains("home screen") -> {
                 OneCoreAccessibilityService.performHome()
-                transitionTo(IslandState.IDLE, "OneCore", "")
+                transitionTo(IslandState.IDLE, "TunTun", "")
                 return
             }
             lower.contains("notification") -> {
                 OneCoreAccessibilityService.openNotifications()
-                transitionTo(IslandState.IDLE, "OneCore", "")
+                transitionTo(IslandState.IDLE, "TunTun", "")
                 return
             }
             lower.contains("screenshot") -> {
@@ -538,7 +538,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     transitionTo(IslandState.SPEAKING, "Screenshot", "Captured")
                     speak("Screenshot le liya.")
                 } else {
-                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable TunTun Voice Control")
                     speak("Screenshot ke liye Accessibility permission on karein.")
                 }
                 return
@@ -554,7 +554,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         if (isAgentTask) {
             dispatchCommandToOneCoreAgent(command)
             transitionTo(IslandState.SPEAKING, "Sent to Agent", command)
-            speak("Command OneCore agent ko bhej di hai.")
+            speak("Command TunTun agent ko bhej di hai.")
             return
         }
 
@@ -562,10 +562,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         serviceScope.launch {
             val reply = withContext(Dispatchers.IO) { queryAvailableApi(command) }
             if (!reply.isNullOrBlank()) {
-                transitionTo(IslandState.SPEAKING, "OneCore AI", reply)
+                transitionTo(IslandState.SPEAKING, "TunTun AI", reply)
                 speak(reply)
             } else {
-                transitionTo(IslandState.SPEAKING, "OneCore AI", "Engine start ho raha hai, ek second baad phir bolein.")
+                transitionTo(IslandState.SPEAKING, "TunTun AI", "Engine start ho raha hai, ek second baad phir bolein.")
                 speak("Engine abhi ready ho raha hai, ek second baad phir try karein.")
             }
         }
@@ -744,7 +744,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                             setOnCompletionListener {
                                 audioFile.delete()
                                 if (currentState == IslandState.SPEAKING) {
-                                    transitionTo(IslandState.IDLE, "OneCore", "")
+                                    transitionTo(IslandState.IDLE, "TunTun", "")
                                     if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
                                         scheduleWakeListening(1200L)
                                     }
@@ -892,7 +892,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             if (!isDragging) {
                 longPressTriggered = true
                 if (currentState == IslandState.MENU) {
-                    transitionTo(IslandState.IDLE, "OneCore", "")
+                    transitionTo(IslandState.IDLE, "TunTun", "")
                 } else {
                     transitionTo(IslandState.MENU, "Speak  ·  App  ·  Off", "")
                 }
@@ -905,17 +905,17 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 IslandState.IDLE -> startListening(isWakePass = false)
                 IslandState.LISTENING -> {
                     stopListening()
-                    transitionTo(IslandState.IDLE, "OneCore", "")
+                    transitionTo(IslandState.IDLE, "TunTun", "")
                 }
                 IslandState.SPEAKING -> {
                     tts?.stop()
                     if (e.x > animWidth * 0.72f) {
                         openMainApp()
                     }
-                    transitionTo(IslandState.IDLE, "OneCore", "")
+                    transitionTo(IslandState.IDLE, "TunTun", "")
                 }
                 IslandState.THINKING -> {
-                    transitionTo(IslandState.IDLE, "OneCore", "")
+                    transitionTo(IslandState.IDLE, "TunTun", "")
                 }
                 IslandState.MENU -> {
                     val third = animWidth / 3f
@@ -923,7 +923,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                         e.x < third -> startListening(isWakePass = false)
                         e.x < third * 2f -> {
                             openMainApp()
-                            transitionTo(IslandState.IDLE, "OneCore", "")
+                            transitionTo(IslandState.IDLE, "TunTun", "")
                         }
                         else -> DynamicIslandPrefs.stopService(this@DynamicIslandService)
                     }

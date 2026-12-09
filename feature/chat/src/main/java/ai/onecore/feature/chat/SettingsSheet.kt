@@ -293,7 +293,7 @@ fun SettingsSheet(
                         SettingsGroupRow(
                             icon = Icons.Rounded.Info,
                             badgeColor = Color(0xFF8E8E93),
-                            title = "OneCore",
+                            title = "TunTun",
                             subtitle = "Isolated OpenCode Workspace · ${activeAgent.displayName}",
                             showChevron = false,
                             onClick = {},
@@ -693,7 +693,7 @@ fun SettingsSheet(
                             value = wakeWordDraft,
                             onValueChange = { wakeWordDraft = it },
                             label = { Text("Custom Wake Word") },
-                            placeholder = { Text("Hey OneCore") },
+                            placeholder = { Text("Hey TunTun") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )

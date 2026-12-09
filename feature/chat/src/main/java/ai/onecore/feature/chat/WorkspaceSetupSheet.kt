@@ -352,7 +352,7 @@ private fun ensureNotificationChannel(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         if (nm.getNotificationChannel("onecore_agent") == null) {
             nm.createNotificationChannel(
-                NotificationChannel("onecore_agent", "OneCore Background Tasks", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel("onecore_agent", "TunTun Background Tasks", NotificationManager.IMPORTANCE_LOW)
             )
         }
     }

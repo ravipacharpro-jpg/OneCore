@@ -52,7 +52,7 @@
         <service
             android:name="ai.onecore.core.orchestrator.OneCoreAccessibilityService"
             android:exported="false"
-            android:label="OneCore Voice Control"
+            android:label="TunTun Voice Control"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

@@ -77,7 +77,7 @@ internal fun AppUpdateDialog(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         !context.packageManager.canRequestPackageInstalls()
                     ) {
-                        downloadError = "Allow 'Install unknown apps' for OneCore, then tap again."
+                        downloadError = "Allow 'Install unknown apps' for TunTun, then tap again."
                         runCatching {
                             val permIntent = Intent(
                                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,

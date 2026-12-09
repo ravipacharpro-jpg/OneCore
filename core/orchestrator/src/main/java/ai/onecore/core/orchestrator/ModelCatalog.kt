@@ -180,7 +180,7 @@ object BridgeCatalog {
             }
             val payload = org.json.JSONObject()
                 .put("key", apiKey.trim())
-                .put("label", "Added from OneCore")
+                .put("label", "Added from TunTun")
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             val code = conn.responseCode
             if (code !in 200..299) {

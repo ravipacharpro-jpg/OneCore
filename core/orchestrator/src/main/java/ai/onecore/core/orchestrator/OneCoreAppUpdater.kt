@@ -49,7 +49,7 @@ object OneCoreAppUpdater {
             val downloadUrl = apkAsset.optString("browser_download_url")
             if (downloadUrl.isBlank()) return@runCatching null
             AppReleaseInfo(
-                title = json.optString("name").ifBlank { "OneCore Update" },
+                title = json.optString("name").ifBlank { "TunTun Update" },
                 notes = json.optString("body").trim(),
                 downloadUrl = downloadUrl,
                 publishedAtMs = publishedMs,

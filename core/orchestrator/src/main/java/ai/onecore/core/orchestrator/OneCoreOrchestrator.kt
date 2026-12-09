@@ -210,7 +210,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         emit(OrchestratorEvent.StepUpdate(step2))
 
         val result = runCatching {
-            val sysPrompt = "You are OpenCode inside OneCore Android app. ${manifest.summaryLine()}. Tools: ${manifest.tools.joinToString(", ")}."
+            val sysPrompt = "You are OpenCode inside TunTun Android app. ${manifest.summaryLine()}. Tools: ${manifest.tools.joinToString(", ")}."
             val payload = JSONObject().apply {
                 put("model", model)
                 put("messages", JSONArray().apply {
@@ -367,18 +367,18 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             if (missingTools.isNotEmpty()) {
                 append("- Ready to auto-install via `pkg install <name>`: ${missingTools.joinToString(", ")}\n")
             }
-            append("- Self-Setup & Debugging: You have full shell + pkg + curl + git + adb access inside OneCore. NEVER tell the user an MCP or debugging task is 'blocked' or 'cannot be done' without investigating — in Build mode, inspect logs/errors, run diagnostic commands, isolate the root cause, and fix + verify; if a dependency isn't installed yet, offer to install it right away. In Plan mode, still analyze the files/logs thoroughly and remind the user to switch from Plan to Execute/Build mode (top-right pill) to run fixes.\n")
+            append("- Self-Setup & Debugging: You have full shell + pkg + curl + git + adb access inside TunTun. NEVER tell the user an MCP or debugging task is 'blocked' or 'cannot be done' without investigating — in Build mode, inspect logs/errors, run diagnostic commands, isolate the root cause, and fix + verify; if a dependency isn't installed yet, offer to install it right away. In Plan mode, still analyze the files/logs thoroughly and remind the user to switch from Plan to Execute/Build mode (top-right pill) to run fixes.\n")
             append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
             append("- Token Request Protocol: If you need any missing API key or hosting token (e.g. Render, Vercel, Cloudflare, Telegram, Railway, etc.), include `[NEEDS_TOKEN: <provider> | <reason>]` in your reply and the app will immediately open a secure in-chat Token Input Sheet for the user.\n")
             if (githubConnected) {
-                append("- Issue Self-Reporting: If the user asks you to report a bug/issue, OR if you hit a genuine app/runtime/sandbox bug you cannot resolve yourself, tell the user briefly that you are reporting it, and include `[REPORT_GITHUB_ISSUE: <short title> | <technical details>]` in your reply — OneCore will automatically create the GitHub Issue on ravipacharpro-jpg/OneCore.\n")
+                append("- Issue Self-Reporting: If the user asks you to report a bug/issue, OR if you hit a genuine app/runtime/sandbox bug you cannot resolve yourself, tell the user briefly that you are reporting it, and include `[REPORT_GITHUB_ISSUE: <short title> | <technical details>]` in your reply — TunTun will automatically create the GitHub Issue on ravipacharpro-jpg/OneCore.\n")
             } else {
                 append("- Issue Reporting Requirement: GitHub is currently NOT connected. If the user asks you to report a bug or issue on GitHub, clearly tell the user to connect GitHub first (in Settings -> GitHub or Token Vault). Do NOT claim an issue was filed.\n")
             }
             append("- Wireless ADB: $adbStatus\n")
             append("- Phone & ADB Toolkit: When Wireless ADB is connected, you can directly inspect & control the phone in Build mode: `adb shell screencap -p /sdcard/Download/onecore_screen.png` (screen capture), `adb logcat -d -t 150` (crash/app logs), `adb shell pm list packages` / `adb install -r <apk>`, and `adb shell dumpsys activity top`. If ADB is not connected yet and a task needs device control, tell the user to pair once in Settings -> Wireless Debugging (ADB).\n")
-            append("- Agent Provisioning (ONLY on explicit user request — NEVER auto-install unrequested agents): If the user asks what agents you can set up or explicitly asks you to install/setup an agent, suggest/install into an isolated directory `${bridge.homeDir.absolutePath}/.onecore-agents/<id>`, verify it runs (`--version` or `--help`) before registering, and write it to `${bridge.homeDir.absolutePath}/.config/onecore/agents.json` (JSON array with keys `id`, `displayName`, `subtitle`, `command`, `homeDir`, `authCommand`, `modelFlag`, `defaultModel`, `models`). Supported ready setups: Codex (`@openai/codex`), Claude Code (`@anthropic-ai/claude-code`), Hermes Agent (`NousResearch/hermes-agent`), OpenClaw 2.0 (`openclaw`), and Gemini CLI (`@google/gemini-cli`). OneCore automatically shows registered agents in the Drawer and Modules with isolated chat history, shared GitHub token, and unified top-bar model/login controls.\n")
-            append("- MCP Servers (Global across OneCore): $mcpSummary\n")
+            append("- Agent Provisioning (ONLY on explicit user request — NEVER auto-install unrequested agents): If the user asks what agents you can set up or explicitly asks you to install/setup an agent, suggest/install into an isolated directory `${bridge.homeDir.absolutePath}/.onecore-agents/<id>`, verify it runs (`--version` or `--help`) before registering, and write it to `${bridge.homeDir.absolutePath}/.config/onecore/agents.json` (JSON array with keys `id`, `displayName`, `subtitle`, `command`, `homeDir`, `authCommand`, `modelFlag`, `defaultModel`, `models`). Supported ready setups: Codex (`@openai/codex`), Claude Code (`@anthropic-ai/claude-code`), Hermes Agent (`NousResearch/hermes-agent`), OpenClaw 2.0 (`openclaw`), and Gemini CLI (`@google/gemini-cli`). TunTun automatically shows registered agents in the Drawer and Modules with isolated chat history, shared GitHub token, and unified top-bar model/login controls.\n")
+            append("- MCP Servers (Global across TunTun): $mcpSummary\n")
             append("]")
         }
     }

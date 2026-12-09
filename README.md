@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="OneCore" width="88" />
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="TunTun" width="88" />
 
-# OneCore
+# TunTun
 
 **An isolated, autonomous AI workspace and coding studio for Android.**
 
@@ -15,7 +15,7 @@
 
 ## Overview
 
-**OneCore** brings a complete, sandboxed AI engineering environment directly to Android. Powered by **OpenCode**, an isolated Linux runtime, a local Go bridge, and **Obscura** headless agentic browsing, OneCore lets AI agents read, write, execute, browse, and build autonomously inside a clean, mobile-first interface.
+**TunTun** brings a complete, sandboxed AI engineering environment directly to Android. Powered by **OpenCode**, an isolated Linux runtime, a local Go bridge, and **Obscura** headless agentic browsing, TunTun lets AI agents read, write, execute, browse, and build autonomously inside a clean, mobile-first interface.
 
 ---
 
@@ -28,7 +28,7 @@
 - **Live Contextual Status & Foreground Service:** Background tasks run uninterrupted with a persistent Foreground Service and collapsible live status indicators (`Analyzing...`, `Editing...`, `Running command...`).
 
 ### Shared Agentic Browser (Obscura)
-- **Headless Rust Engine (`h4ckf0r0day/obscura`):** Installs the native ARM64 stealth binary into OneCore's isolated runtime.
+- **Headless Rust Engine (`h4ckf0r0day/obscura`):** Installs the native ARM64 stealth binary into TunTun's isolated runtime.
 - **Shared Profile & Cookies:** Persists browser sessions under `files/onecore-home/.obscura` so all agents can share authenticated web sessions without repeated logins.
 
 ### Rich Chat, Media & File Actions
@@ -47,7 +47,7 @@
 ## Architecture
 
 ```text
-OneCore Android App (Jetpack Compose)
+TunTun Android App (Jetpack Compose)
  ├── app/                  Entry point, AndroidManifest, FileProvider, Foreground Service
  ├── core/design/          Theme tokens, typography, and Markdown/Code rendering
  ├── core/orchestrator/    OpenCode adapter, Go bridge manager, ModuleManager, Obscura, ADB pairing
@@ -61,7 +61,7 @@ OneCore Android App (Jetpack Compose)
 
 ## Building
 
-OneCore builds cleanly with Gradle or via the included GitHub Actions CI workflow (`.github/workflows/ci.yml`):
+TunTun builds cleanly with Gradle or via the included GitHub Actions CI workflow (`.github/workflows/ci.yml`):
 
 ```bash
 ./gradlew :app:assembleDebug

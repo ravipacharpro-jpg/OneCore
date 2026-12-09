@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OneCore</string>
-    <string name="onecore_accessibility_desc">Allows OneCore Dynamic Island voice assistant to read screen content, tap UI items, and perform navigation actions on your command.</string>
+    <string name="app_name">TunTun</string>
+    <string name="onecore_accessibility_desc">Allows TunTun Dynamic Island voice assistant to read screen content, tap UI items, and perform navigation actions on your command.</string>
 </resources>

@@ -904,7 +904,7 @@ fun OneCoreChatScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "OneCore",
+                        text = "TunTun",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -1462,7 +1462,7 @@ fun OneCoreChatScreen(
                         showSettingsSheet = false
                         availableAppUpdate = rel
                     } else {
-                        android.widget.Toast.makeText(context, "OneCore is up to date", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(context, "TunTun is up to date", android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
             },
@@ -1667,7 +1667,7 @@ fun OneCoreChatScreen(
         AlertDialog(
             onDismissRequest = { pendingActionPopup = null },
             title = { Text("Permission Required") },
-            text = { Text("Agent Access is set to Limited. Allow OneCore to run this file/command request?\n\n${pDisplay.take(180)}") },
+            text = { Text("Agent Access is set to Limited. Allow TunTun to run this file/command request?\n\n${pDisplay.take(180)}") },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
@@ -2470,7 +2470,7 @@ private fun EmptyWorkspaceState(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
         ) {
             Text(
-                text = "OneCore · $activeAgentName",
+                text = "TunTun · $activeAgentName",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,

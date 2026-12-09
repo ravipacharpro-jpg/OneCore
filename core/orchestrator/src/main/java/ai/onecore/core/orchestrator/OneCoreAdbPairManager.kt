@@ -127,7 +127,7 @@ object OneCoreAdbPairManager {
         }
         val notif = builder
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("OneCore Wireless ADB")
+            .setContentTitle("TunTun Wireless ADB")
             .setContentText(message)
             .addAction(action)
             .setAutoCancel(false)

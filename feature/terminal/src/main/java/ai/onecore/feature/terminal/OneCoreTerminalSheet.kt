@@ -53,7 +53,7 @@ fun OneCoreTerminalSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var cmd by remember { mutableStateOf("") }
-    var output by remember { mutableStateOf("OneCore Isolated Shell (${bridge.workspaceDir.absolutePath})\n") }
+    var output by remember { mutableStateOf("TunTun Isolated Shell (${bridge.workspaceDir.absolutePath})\n") }
     var running by remember { mutableStateOf(false) }
 
     fun runCmd() {
@@ -101,7 +101,7 @@ fun OneCoreTerminalSheet(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Rounded.Terminal, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 Column {
-                    Text("OneCore Terminal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text("TunTun Terminal", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Isolated from Termux & AntiGem", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

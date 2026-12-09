@@ -50,7 +50,7 @@ class OneCoreAgentService : Service() {
             Notification.Builder(this)
         }
         val notification = builder
-            .setContentTitle("OneCore")
+            .setContentTitle("TunTun")
             .setContentText(label)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setOngoing(true)
@@ -66,7 +66,7 @@ class OneCoreAgentService : Service() {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
             if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                 nm.createNotificationChannel(
-                    NotificationChannel(CHANNEL_ID, "OneCore Background Tasks", NotificationManager.IMPORTANCE_LOW)
+                    NotificationChannel(CHANNEL_ID, "TunTun Background Tasks", NotificationManager.IMPORTANCE_LOW)
                 )
             }
         }
