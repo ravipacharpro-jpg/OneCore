@@ -15,6 +15,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaPlayer
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
@@ -72,6 +73,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var tts: TextToSpeech? = null
+    private var mediaPlayer: MediaPlayer? = null
     private var ttsReady = false
 
     private var currentState = IslandState.IDLE
@@ -123,6 +125,11 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         runCatching { speechRecognizer?.destroy() }
         speechRecognizer = null
         runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        runCatching {
             tts?.stop()
             tts?.shutdown()
         }
@@ -166,30 +173,47 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         val engine = tts ?: return
         if (!ttsReady) return
         val prefs = getSharedPreferences("onecore_ui", Context.MODE_PRIVATE)
+        val preset = DynamicIslandPrefs.getVoicePreset(this)
         val gender = DynamicIslandPrefs.getVoiceGender(this)
-        val speed = prefs.getFloat("tts_speech_rate", 0.95f).coerceIn(0.6f, 1.8f)
+        val baseSpeed = prefs.getFloat("tts_speech_rate", 0.96f).coerceIn(0.6f, 1.8f)
+        val (pitch, speedMul, preferEn) = when (preset) {
+            "nova" -> Triple(1.06f, 1.02f, false)
+            "aria" -> Triple(1.10f, 1.04f, false)
+            "kore" -> Triple(0.98f, 0.98f, false)
+            "swara" -> Triple(1.04f, 1.00f, false)
+            "madhur" -> Triple(0.84f, 0.98f, false)
+            "neerja" -> Triple(1.06f, 1.00f, true)
+            "prabhat" -> Triple(0.82f, 0.98f, true)
+            "onyx" -> Triple(0.78f, 0.96f, false)
+            "shimmer" -> Triple(1.12f, 1.00f, false)
+            "coral" -> Triple(1.03f, 1.02f, false)
+            "sage" -> Triple(0.95f, 0.97f, false)
+            else -> Triple(if (gender == "male") 0.84f else 1.06f, 1.0f, false)
+        }
 
-        val locale = Locale("hi", "IN")
+        val locale = if (preferEn) Locale("en", "IN") else Locale("hi", "IN")
         if (engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) {
             engine.language = locale
         } else {
             engine.language = Locale.US
         }
-        engine.setSpeechRate(speed)
-        engine.setPitch(if (gender == "male") 0.82f else 1.08f)
+        engine.setSpeechRate((baseSpeed * speedMul).coerceIn(0.6f, 1.8f))
+        engine.setPitch(pitch)
 
         runCatching {
             val voices = engine.voices?.toList().orEmpty()
-            val targetVoice = voices.firstOrNull { v ->
-                val n = v.name.lowercase()
-                val langMatch = v.locale.language == "hi" || v.locale.language == "en"
-                val genderMatch = if (gender == "male") {
-                    n.contains("male") || n.contains("-m-") || n.contains("iom") || n.contains("hin-m")
-                } else {
-                    n.contains("female") || n.contains("-f-") || n.contains("iof") || n.contains("hin-f")
+            val wantMale = gender == "male" || preset in setOf("madhur", "prabhat", "onyx")
+            val targetVoice = voices
+                .filter { v -> v.locale.language == locale.language }
+                .sortedByDescending { v ->
+                    val n = v.name.lowercase()
+                    var score = 0
+                    if (n.contains("network")) score += 4
+                    if (wantMale && (n.contains("male") || n.contains("-m-") || n.contains("hid") || n.contains("end"))) score += 3
+                    if (!wantMale && (n.contains("female") || n.contains("-f-") || n.contains("hia") || n.contains("enc"))) score += 3
+                    score
                 }
-                langMatch && genderMatch
-            }
+                .firstOrNull()
             if (targetVoice != null) {
                 engine.voice = targetVoice
             }
@@ -700,17 +724,79 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     }.getOrNull()
 
     private fun speak(text: String, utteranceId: String = "island_reply") {
+        val openAiKey = VaultRepository(this).getToken("openai")
+        val preset = DynamicIslandPrefs.getVoicePreset(this)
+        if (!openAiKey.isNullOrBlank() && utteranceId != "wake_ack") {
+            val openAiVoice = when (preset) {
+                "nova", "alloy", "shimmer", "onyx", "coral", "sage", "ash" -> preset
+                "madhur", "prabhat" -> "onyx"
+                "aria", "swara", "neerja" -> "nova"
+                else -> "alloy"
+            }
+            serviceScope.launch {
+                val audioFile = withContext(Dispatchers.IO) { synthesizeOpenAiSpeech(openAiKey, openAiVoice, text) }
+                if (audioFile != null) {
+                    runCatching {
+                        mediaPlayer?.stop()
+                        mediaPlayer?.release()
+                        mediaPlayer = MediaPlayer().apply {
+                            setDataSource(audioFile.absolutePath)
+                            setOnCompletionListener {
+                                audioFile.delete()
+                                if (currentState == IslandState.SPEAKING) {
+                                    transitionTo(IslandState.IDLE, "OneCore", "")
+                                    if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                                        scheduleWakeListening(1200L)
+                                    }
+                                }
+                            }
+                            prepare()
+                            start()
+                        }
+                        return@launch
+                    }
+                }
+                speakViaLocalTts(text, utteranceId)
+            }
+            return
+        }
+        speakViaLocalTts(text, utteranceId)
+    }
+
+    private fun speakViaLocalTts(text: String, utteranceId: String) {
         if (!ttsReady) return
         applyVoicePreferences()
         val params = Bundle()
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
     }
 
+    private fun synthesizeOpenAiSpeech(apiKey: String, voice: String, text: String): java.io.File? = runCatching {
+        val conn = (URL("https://api.openai.com/v1/audio/speech").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            connectTimeout = 8000
+            readTimeout = 15000
+            doOutput = true
+        }
+        val body = JSONObject().apply {
+            put("model", "tts-1")
+            put("input", text.take(400))
+            put("voice", voice)
+            put("response_format", "mp3")
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+        if (conn.responseCode !in 200..299) return null
+        val outFile = java.io.File(cacheDir, "island_tts_${System.currentTimeMillis()}.mp3")
+        conn.inputStream.use { inp -> outFile.outputStream().use { out -> inp.copyTo(out) } }
+        outFile
+    }.getOrNull()
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun dpF(v: Float): Float = v * resources.displayMetrics.density
 
     private inner class DynamicIslandView(context: Context) : View(context) {
-        private var animWidth = dpF(138f)
+        private var animWidth = dpF(104f)
         private var animHeight = dpF(34f)
         private var animRadius = dpF(17f)
         private var wavePhase = 0f
@@ -750,6 +836,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         private var eyeOpenRatio = 1f
         private var gazeOffsetX = 0f
         private var gazeOffsetY = 0f
+        private val ghostTrail = ArrayDeque<Pair<Float, Float>>(5)
 
         private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
@@ -782,6 +869,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     gazeOffsetX = 0f
                     gazeOffsetY = 0f
                 }
+                if (ghostTrail.size >= 4) ghostTrail.removeFirst()
+                ghostTrail.addLast(gazeOffsetX to gazeOffsetY)
                 invalidate()
                 val nextDelay = if (currentState == IslandState.IDLE) 48L else 32L
                 postDelayed(this, nextDelay)
@@ -896,11 +985,11 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
         fun animateToState(state: IslandState) {
             val (targetW, targetH, targetR) = when (state) {
-                IslandState.IDLE -> Triple(dpF(138f), dpF(34f), dpF(17f))
-                IslandState.LISTENING -> Triple(dpF(176f), dpF(40f), dpF(20f))
-                IslandState.THINKING -> Triple(dpF(160f), dpF(38f), dpF(19f))
-                IslandState.SPEAKING -> Triple(dpF(188f), dpF(40f), dpF(20f))
-                IslandState.MENU -> Triple(dpF(248f), dpF(46f), dpF(23f))
+                IslandState.IDLE -> Triple(dpF(104f), dpF(34f), dpF(17f))
+                IslandState.LISTENING -> Triple(dpF(148f), dpF(38f), dpF(19f))
+                IslandState.THINKING -> Triple(dpF(132f), dpF(38f), dpF(19f))
+                IslandState.SPEAKING -> Triple(dpF(156f), dpF(38f), dpF(19f))
+                IslandState.MENU -> Triple(dpF(240f), dpF(44f), dpF(22f))
             }
             sizeAnimator?.cancel()
             val startW = animWidth
@@ -942,22 +1031,20 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     } else {
                         Color.parseColor("#FFFFFF")
                     }
-                    drawCharacterEyes(canvas, dpF(26f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, eyeColor)
-                    canvas.drawText("OneCore", dpF(46f), height / 2f + dpF(4.5f), titlePaint)
-                    drawMiniBars(canvas, width - dpF(26f), height / 2f, 3, 0.35f)
+                    drawCharacterEyes(canvas, width / 2f, height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, eyeColor)
                 }
                 IslandState.LISTENING -> {
-                    drawCharacterEyes(canvas, dpF(28f), height / 2f, eyeOpenRatio.coerceAtLeast(0.2f), 0f, -dpF(0.6f), Color.parseColor("#64D2FF"))
-                    drawWaveBars(canvas, dpF(56f), height / 2f, 10, currentRms.coerceAtLeast(0.32f))
+                    drawCharacterEyes(canvas, dpF(30f), height / 2f, eyeOpenRatio.coerceAtLeast(0.22f), 0f, -dpF(0.6f), Color.parseColor("#64D2FF"))
+                    drawWaveBars(canvas, dpF(58f), height / 2f, 9, currentRms.coerceAtLeast(0.32f))
                 }
                 IslandState.THINKING -> {
-                    drawCharacterEyes(canvas, dpF(28f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, Color.parseColor("#BF5AF2"))
-                    drawWaveBars(canvas, dpF(56f), height / 2f, 8, 0.50f)
+                    drawCharacterEyes(canvas, dpF(30f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, Color.parseColor("#BF5AF2"))
+                    drawWaveBars(canvas, dpF(58f), height / 2f, 7, 0.50f)
                 }
                 IslandState.SPEAKING -> {
                     val bounceY = (sin(wavePhase * 1.4) * dpF(1.2f)).toFloat()
-                    drawCharacterEyes(canvas, dpF(28f), height / 2f + bounceY, eyeOpenRatio, 0f, 0f, Color.parseColor("#5CE09A"))
-                    drawWaveBars(canvas, dpF(56f), height / 2f, 11, 0.72f)
+                    drawCharacterEyes(canvas, dpF(30f), height / 2f + bounceY, eyeOpenRatio, 0f, 0f, Color.parseColor("#5CE09A"))
+                    drawWaveBars(canvas, dpF(58f), height / 2f, 10, 0.72f)
                 }
                 IslandState.MENU -> {
                     val w = width.toFloat()
@@ -979,11 +1066,27 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             lookY: Float,
             color: Int,
         ) {
-            eyePaint.color = color
             val eyeW = dpF(5.0f)
             val eyeH = dpF(9.5f) * openRatio.coerceIn(0.14f, 1.0f)
             val gap = dpF(4.2f)
             val r = dpF(2.5f)
+
+            // Trailing ghost wave echoes behind movement
+            val trailList = ghostTrail.toList()
+            trailList.forEachIndexed { idx, (gx, gy) ->
+                val alphaFactor = ((idx + 1).toFloat() / (trailList.size + 1)) * 0.28f
+                val waveShift = if (currentState != IslandState.IDLE) sin((wavePhase - idx * 0.7f).toDouble()).toFloat() * dpF(2.0f) else 0f
+                eyePaint.color = color
+                eyePaint.alpha = (255 * alphaFactor).toInt().coerceIn(12, 90)
+                val tx = gx + waveShift
+                eyeRect.set(centerX - gap / 2f - eyeW + tx, centerY - eyeH / 2f + gy, centerX - gap / 2f + tx, centerY + eyeH / 2f + gy)
+                canvas.drawRoundRect(eyeRect, r, r, eyePaint)
+                eyeRect.set(centerX + gap / 2f + tx, centerY - eyeH / 2f + gy, centerX + gap / 2f + eyeW + tx, centerY + eyeH / 2f + gy)
+                canvas.drawRoundRect(eyeRect, r, r, eyePaint)
+            }
+
+            eyePaint.color = color
+            eyePaint.alpha = 255
 
             // Left eye
             eyeRect.set(

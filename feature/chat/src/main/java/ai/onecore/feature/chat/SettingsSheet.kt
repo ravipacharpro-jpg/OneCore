@@ -708,17 +708,35 @@ fun SettingsSheet(
                         }
                     }
 
-                    Text("Assistant Voice Gender", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Assistant Voice (API & Neural)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    var selectedVoicePreset by remember { mutableStateOf(DynamicIslandPrefs.getVoicePreset(context)) }
+                    var showMoreVoices by remember { mutableStateOf(false) }
+                    val topVoices = listOf(
+                        "nova" to "Nova",
+                        "aria" to "Aria",
+                        "kore" to "Kore",
+                    )
+                    val extraVoices = listOf(
+                        "swara" to "Swara · HI",
+                        "madhur" to "Madhur · HI",
+                        "neerja" to "Neerja · IN",
+                        "prabhat" to "Prabhat · IN",
+                        "alloy" to "Alloy",
+                        "shimmer" to "Shimmer",
+                        "onyx" to "Onyx",
+                        "coral" to "Coral",
+                        "sage" to "Sage",
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        listOf("female" to "Female Voice", "male" to "Male Voice").forEach { (id, label) ->
-                            val active = voiceGender == id
+                        topVoices.forEach { (id, label) ->
+                            val active = selectedVoicePreset == id
                             Surface(
                                 onClick = {
-                                    voiceGender = id
-                                    DynamicIslandPrefs.setVoiceGender(context, id)
+                                    selectedVoicePreset = id
+                                    DynamicIslandPrefs.setVoicePreset(context, id)
                                     DynamicIslandPrefs.refreshService(context)
                                 },
                                 modifier = Modifier.weight(1f),
@@ -735,8 +753,62 @@ fun SettingsSheet(
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    modifier = Modifier.padding(vertical = 9.dp),
                                 )
+                            }
+                        }
+                        Surface(
+                            onClick = { showMoreVoices = !showMoreVoices },
+                            modifier = Modifier.weight(0.9f),
+                            shape = OneCoreTokens.Radii.Card,
+                            color = if (showMoreVoices) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (showMoreVoices) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                        ) {
+                            Text(
+                                text = if (showMoreVoices) "Less" else "More",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (showMoreVoices) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 9.dp),
+                            )
+                        }
+                    }
+                    if (showMoreVoices) {
+                        extraVoices.chunked(3).forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                rowItems.forEach { (id, label) ->
+                                    val active = selectedVoicePreset == id
+                                    Surface(
+                                        onClick = {
+                                            selectedVoicePreset = id
+                                            DynamicIslandPrefs.setVoicePreset(context, id)
+                                            DynamicIslandPrefs.refreshService(context)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        shape = OneCoreTokens.Radii.Card,
+                                        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

@@ -14,6 +14,7 @@ object DynamicIslandPrefs {
     private const val KEY_WAKE_WORD = "dynamic_island_wake_word"
     private const val KEY_HANDS_FREE = "dynamic_island_hands_free"
     private const val KEY_VOICE_GENDER = "dynamic_island_voice_gender"
+    private const val KEY_VOICE_PRESET = "dynamic_island_voice_preset"
     private const val KEY_API_PROVIDER = "dynamic_island_api_provider"
 
     const val ACTION_START = "ai.onecore.action.DYNAMIC_ISLAND_START"
@@ -57,6 +58,18 @@ object DynamicIslandPrefs {
     fun setVoiceGender(context: Context, gender: String) {
         val norm = if (gender.equals("male", ignoreCase = true)) "male" else "female"
         prefs(context).edit().putString(KEY_VOICE_GENDER, norm).apply()
+    }
+
+    fun getVoicePreset(context: Context): String =
+        prefs(context).getString(KEY_VOICE_PRESET, "nova") ?: "nova"
+
+    fun setVoicePreset(context: Context, preset: String) {
+        val cleaned = preset.lowercase().ifBlank { "nova" }
+        val inferredGender = if (cleaned in setOf("onyx", "echo", "ash", "madhur", "prabhat")) "male" else "female"
+        prefs(context).edit()
+            .putString(KEY_VOICE_PRESET, cleaned)
+            .putString(KEY_VOICE_GENDER, inferredGender)
+            .apply()
     }
 
     /** "auto", "gemini", "openai", "anthropic", "openrouter", "opencode" */
