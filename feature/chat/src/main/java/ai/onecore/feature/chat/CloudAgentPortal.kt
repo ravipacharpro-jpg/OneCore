@@ -118,6 +118,7 @@ internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
     AgentKind.AI_STUDIO -> "https://aistudio.google.com/"
     AgentKind.CODEX -> "https://chatgpt.com/codex"
     AgentKind.ANTIGRAVITY -> "${BridgeProcessManager.BASE_URL}/api/agy/web"
+    AgentKind.DEEPSEEK -> "https://chat.deepseek.com/"
     else -> "https://aistudio.google.com/"
 }
 
@@ -191,8 +192,12 @@ internal fun CloudAgentWebDialog(
     var accounts by remember { mutableStateOf(CloudAgentAccountStore.listAccounts(context, agentKey)) }
     var activeAccount by remember { mutableStateOf(CloudAgentAccountStore.activeAccount(context, agentKey)) }
     var showAccountMenu by remember { mutableStateOf(false) }
+    var showToolsBar by remember { mutableStateOf(false) }
+    var toolCommand by remember { mutableStateOf("adb devices") }
+    var toolOutput by remember { mutableStateOf("") }
     var progress by remember { mutableIntStateOf(0) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val deviceBridge = remember(context) { TunTunDeviceBridge(context.applicationContext) }
 
     val themeCss = remember {
         """
@@ -320,6 +325,19 @@ internal fun CloudAgentWebDialog(
                     IconButton(onClick = { webViewRef?.reload() }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload", modifier = Modifier.size(18.dp))
                     }
+                    Surface(
+                        onClick = { showToolsBar = !showToolsBar },
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = if (showToolsBar) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, if (showToolsBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Text(
+                            text = "Tools",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
                     }
@@ -374,6 +392,87 @@ internal fun CloudAgentWebDialog(
                     }
                 },
             )
+
+            // TunTun Device Tools bar (ADB · Files · GitHub) — injects output into Cloud UI prompt
+            if (showToolsBar) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            listOf(
+                                "ADB" to "adb devices",
+                                "Files" to "ls -la",
+                                "GitHub" to "git status -s && gh auth status 2>&1 | head -n 5",
+                            ).forEach { (label, cmd) ->
+                                Surface(
+                                    onClick = {
+                                        toolCommand = cmd
+                                        toolOutput = deviceBridge.runShell(cmd).ifBlank { "(no output)" }
+                                    },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
+                                }
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            if (toolOutput.isNotBlank()) {
+                                Surface(
+                                    onClick = {
+                                        val escaped = org.json.JSONObject.quote("[$toolCommand]\n$toolOutput")
+                                        webViewRef?.evaluateJavascript(
+                                            """
+                                            (function(){
+                                              var el = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
+                                              if (!el) return;
+                                              var txt = $escaped;
+                                              if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                                                var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+                                                if (setter) setter.call(el, (el.value ? el.value + '\n' : '') + txt);
+                                                else el.value = (el.value ? el.value + '\n' : '') + txt;
+                                                el.dispatchEvent(new Event('input', { bubbles: true }));
+                                              } else {
+                                                el.focus();
+                                                document.execCommand('insertText', false, txt);
+                                              }
+                                            })();
+                                            """.trimIndent(),
+                                            null,
+                                        )
+                                    },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    Text(
+                                        text = "Send to Chat",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (toolOutput.isNotBlank()) {
+                            Text(
+                                text = toolOutput.take(260),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
 
             // TunTun Start.io Ad docked cleanly inside Cloud UI (same as Chat)
             if (adUnitId.isNotBlank()) {

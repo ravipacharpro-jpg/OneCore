@@ -1696,6 +1696,8 @@ private fun AiAgentsSection(
     val agyActive = remember(accountStoreTick, agyEmail) {
         CloudAgentAccountStore.activeAccount(context, "antigravity").ifBlank { agyEmail }
     }
+    val deepSeekAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "deepseek") }
+    val deepSeekActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "deepseek") }
 
     activeCloudPortal?.let { (portalKind, portalUrl) ->
         CloudAgentWebDialog(
@@ -1863,6 +1865,41 @@ private fun AiAgentsSection(
         },
         tertiaryLabel = "Use in Chat",
         onTertiaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
+    )
+
+    AgentIntegrationCard(
+        icon = Icons.Rounded.Cloud,
+        title = "DeepSeek",
+        subtitle = "Login-based DeepSeek Cloud UI in TunTun theme + ADB/Files/GitHub Tools",
+        statusText = if (deepSeekActive.isNotBlank()) deepSeekActive else "Login Ready",
+        statusPositive = deepSeekActive.isNotBlank(),
+        isSelected = activeAgent == AgentKind.DEEPSEEK,
+        accounts = deepSeekAccounts,
+        activeAccount = deepSeekActive,
+        onSwitchAccount = { acct ->
+            CloudAgentAccountStore.switchAccount(context, "deepseek", acct)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+        },
+        onAddAccount = {
+            val label = "DeepSeek Account ${deepSeekAccounts.size + 1}"
+            CloudAgentAccountStore.addOrSelectAccount(context, "deepseek", label)
+            accountStoreTick++
+            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+        },
+        primaryLabel = "Open Cloud UI",
+        primaryEnabled = true,
+        onPrimaryClick = { activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK) },
+        secondaryLabel = "Login / Multi-Account",
+        onSecondaryClick = {
+            if (deepSeekAccounts.isEmpty()) {
+                CloudAgentAccountStore.addOrSelectAccount(context, "deepseek", "DeepSeek Account 1")
+                accountStoreTick++
+            }
+            activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK)
+        },
+        tertiaryLabel = "Use in Chat",
+        onTertiaryClick = { onSelectAgent(AgentKind.DEEPSEEK) },
     )
 
     AgentIntegrationCard(

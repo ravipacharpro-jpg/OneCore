@@ -484,3 +484,33 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
         )
     }.flowOn(Dispatchers.IO)
 }
+
+/**
+ * DeepSeek Cloud adapter — directs users to DeepSeek's login-based Cloud UI inside TunTun
+ * with TunTun theme, multi-account switcher, Start.io ads, and local Device Tools (ADB/Files/GitHub).
+ */
+class DeepSeekAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
+    override val kind = AgentKind.DEEPSEEK
+
+    override fun runPrompt(
+        prompt: String,
+        manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
+        reasoningLevel: String,
+        agentMode: String,
+        existingSessionId: String?,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = flow {
+        val step = AgentStep(title = "DeepSeek Cloud Mode", detail = "Login-based Cloud UI + TunTun Tools", state = TaskStepState.COMPLETED)
+        emit(OrchestratorEvent.StepUpdate(step))
+        emit(
+            OrchestratorEvent.Completed(
+                ChatMessage(
+                    isUser = false,
+                    agent = kind,
+                    text = "DeepSeek runs via **Login Cloud UI** (no API key needed).\n\nOpen **Settings → AI Agents → DeepSeek → Open Cloud UI** to log in, switch accounts, and use the **Device Tools (ADB · Files · GitHub)** bar directly inside DeepSeek.",
+                )
+            )
+        )
+    }.flowOn(Dispatchers.IO)
+}

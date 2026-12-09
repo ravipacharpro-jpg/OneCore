@@ -29,6 +29,7 @@ enum class AgentKind(val id: String, val displayName: String, val subtitle: Stri
     AI_STUDIO("ai_studio", "AI Studio", "Google Gemini API Studio"),
     CODEX("codex", "Codex", "OpenAI Codex App-Server agent"),
     ANTIGRAVITY("antigravity", "Antigravity", "Google AGY Hub coding agent"),
+    DEEPSEEK("deepseek", "DeepSeek", "Cloud DeepSeek with TunTun tools"),
     CUSTOM("custom", "Custom Agent", "Dynamic provisioned agent"),
 }
 
@@ -843,6 +844,7 @@ class OneCoreOrchestrator(
         AiStudioAdapter(bridge),
         CodexAdapter(bridge),
         AntigravityAdapter(bridge),
+        DeepSeekAdapter(bridge),
     ),
 ) {
     companion object {
