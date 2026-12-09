@@ -776,6 +776,9 @@ func main() {
 
 		defer func() {
 			if p := recover(); p != nil {
+				if p == http.ErrAbortHandler {
+					return
+				}
 				rawStack := debug.Stack()
 				reason, codeLoc := formatHumanCrash(p, rawStack)
 

@@ -35,17 +35,30 @@ class BridgeProcessManager(private val context: Context) {
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
+    @Volatile
+    private var startInFlight = false
+
     fun ensureStarted() {
         if (process?.isAlive == true && _running.value) return
+        if (startInFlight) return
+        startInFlight = true
         scope.launch {
-            unpackGlibcIfNeeded()
-            startBridgeProcess()
-            repeat(30) {
+            try {
                 if (pingBridge() && csrfToken().isNotBlank()) {
                     _running.value = true
                     return@launch
                 }
-                delay(250)
+                unpackGlibcIfNeeded()
+                startBridgeProcess()
+                repeat(30) {
+                    if (pingBridge() && csrfToken().isNotBlank()) {
+                        _running.value = true
+                        return@launch
+                    }
+                    delay(250)
+                }
+            } finally {
+                startInFlight = false
             }
         }
     }

@@ -744,15 +744,52 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         }
 
         private val rect = RectF()
+        private val eyeRect = RectF()
         private var sizeAnimator: ValueAnimator? = null
+        private var blinkTickCount = 0
+        private var eyeOpenRatio = 1f
+        private var gazeOffsetX = 0f
+        private var gazeOffsetY = 0f
+
+        private val eyePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+
         private val waveTick = object : Runnable {
             override fun run() {
-                wavePhase += 0.22f
-                invalidate()
-                if (currentState != IslandState.IDLE) {
-                    postDelayed(this, 32L)
+                wavePhase += 0.24f
+                blinkTickCount++
+                // Natural blink every ~68 frames (~2.8-3.5s)
+                val cyclePos = blinkTickCount % 72
+                eyeOpenRatio = when (cyclePos) {
+                    68, 70 -> 0.45f
+                    69 -> 0.14f
+                    else -> 1f
                 }
+                if (currentState == IslandState.IDLE && !isDragging) {
+                    val lookCycle = (blinkTickCount / 45) % 4
+                    gazeOffsetX = when (lookCycle) {
+                        1 -> -dpF(1.8f)
+                        3 -> dpF(1.8f)
+                        else -> 0f
+                    }
+                    gazeOffsetY = 0f
+                } else if (currentState == IslandState.THINKING) {
+                    gazeOffsetX = (sin(wavePhase * 0.45) * dpF(2.2f)).toFloat()
+                    gazeOffsetY = -dpF(1.6f)
+                } else if (!isDragging) {
+                    gazeOffsetX = 0f
+                    gazeOffsetY = 0f
+                }
+                invalidate()
+                val nextDelay = if (currentState == IslandState.IDLE) 48L else 32L
+                postDelayed(this, nextDelay)
             }
+        }
+
+        init {
+            post(waveTick)
         }
 
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
@@ -834,7 +871,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                             val maxY = (resources.displayMetrics.heightPixels - height).coerceAtLeast(dp(40))
                             lp.x = (startLpX + dx.toInt()).coerceIn(0, maxX)
                             lp.y = (startLpY + dy.toInt()).coerceIn(dp(8), maxY)
+                            gazeOffsetX = (dx / 35f).coerceIn(-dpF(2.4f), dpF(2.4f))
+                            gazeOffsetY = (dy / 35f).coerceIn(-dpF(2.0f), dpF(2.0f))
                             runCatching { windowManager?.updateViewLayout(this, lp) }
+                            invalidate()
                         }
                     }
                     return true
@@ -879,10 +919,6 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 }
                 start()
             }
-            removeCallbacks(waveTick)
-            if (state != IslandState.IDLE) {
-                post(waveTick)
-            }
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -901,29 +937,27 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
             when (currentState) {
                 IslandState.IDLE -> {
-                    dotPaint.color = if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
-                        Color.parseColor("#30D158")
+                    val eyeColor = if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                        Color.parseColor("#5CE09A")
                     } else {
-                        Color.parseColor("#0A84FF")
+                        Color.parseColor("#FFFFFF")
                     }
-                    canvas.drawCircle(dpF(18f), height / 2f, dpF(4.2f), dotPaint)
-                    canvas.drawText("OneCore", dpF(30f), height / 2f + dpF(4.5f), titlePaint)
-                    drawMiniBars(canvas, width - dpF(32f), height / 2f, 3, 0.35f)
+                    drawCharacterEyes(canvas, dpF(26f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, eyeColor)
+                    canvas.drawText("OneCore", dpF(46f), height / 2f + dpF(4.5f), titlePaint)
+                    drawMiniBars(canvas, width - dpF(26f), height / 2f, 3, 0.35f)
                 }
                 IslandState.LISTENING -> {
-                    dotPaint.color = Color.parseColor("#0A84FF")
-                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
-                    drawWaveBars(canvas, width / 2f - dpF(26f), height / 2f, 9, currentRms.coerceAtLeast(0.32f))
+                    drawCharacterEyes(canvas, dpF(28f), height / 2f, eyeOpenRatio.coerceAtLeast(0.2f), 0f, -dpF(0.6f), Color.parseColor("#64D2FF"))
+                    drawWaveBars(canvas, dpF(56f), height / 2f, 10, currentRms.coerceAtLeast(0.32f))
                 }
                 IslandState.THINKING -> {
-                    dotPaint.color = Color.parseColor("#BF5AF2")
-                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
-                    drawWaveBars(canvas, width / 2f - dpF(18f), height / 2f, 7, 0.50f)
+                    drawCharacterEyes(canvas, dpF(28f), height / 2f, eyeOpenRatio, gazeOffsetX, gazeOffsetY, Color.parseColor("#BF5AF2"))
+                    drawWaveBars(canvas, dpF(56f), height / 2f, 8, 0.50f)
                 }
                 IslandState.SPEAKING -> {
-                    dotPaint.color = Color.parseColor("#30D158")
-                    canvas.drawCircle(dpF(20f), height / 2f, dpF(4.5f), dotPaint)
-                    drawWaveBars(canvas, width / 2f - dpF(30f), height / 2f, 11, 0.68f)
+                    val bounceY = (sin(wavePhase * 1.4) * dpF(1.2f)).toFloat()
+                    drawCharacterEyes(canvas, dpF(28f), height / 2f + bounceY, eyeOpenRatio, 0f, 0f, Color.parseColor("#5CE09A"))
+                    drawWaveBars(canvas, dpF(56f), height / 2f, 11, 0.72f)
                 }
                 IslandState.MENU -> {
                     val w = width.toFloat()
@@ -934,6 +968,40 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     titlePaint.textAlign = Paint.Align.LEFT
                 }
             }
+        }
+
+        private fun drawCharacterEyes(
+            canvas: Canvas,
+            centerX: Float,
+            centerY: Float,
+            openRatio: Float,
+            lookX: Float,
+            lookY: Float,
+            color: Int,
+        ) {
+            eyePaint.color = color
+            val eyeW = dpF(5.0f)
+            val eyeH = dpF(9.5f) * openRatio.coerceIn(0.14f, 1.0f)
+            val gap = dpF(4.2f)
+            val r = dpF(2.5f)
+
+            // Left eye
+            eyeRect.set(
+                centerX - gap / 2f - eyeW + lookX,
+                centerY - eyeH / 2f + lookY,
+                centerX - gap / 2f + lookX,
+                centerY + eyeH / 2f + lookY,
+            )
+            canvas.drawRoundRect(eyeRect, r, r, eyePaint)
+
+            // Right eye
+            eyeRect.set(
+                centerX + gap / 2f + lookX,
+                centerY - eyeH / 2f + lookY,
+                centerX + gap / 2f + eyeW + lookX,
+                centerY + eyeH / 2f + lookY,
+            )
+            canvas.drawRoundRect(eyeRect, r, r, eyePaint)
         }
 
         private fun drawMiniBars(canvas: Canvas, startX: Float, centerY: Float, count: Int, amp: Float) {

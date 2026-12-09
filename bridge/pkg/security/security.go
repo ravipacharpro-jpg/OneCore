@@ -508,6 +508,9 @@ func (g *guardWriter) scrub() {
 }
 
 func (g *guardWriter) WriteHeader(code int) {
+	if g.sent {
+		return
+	}
 	g.scrub()
 	g.ResponseWriter.WriteHeader(code)
 }

@@ -1246,10 +1246,10 @@ private fun McpServersSection() {
 
     val builtInPresets = remember {
         listOf(
-            Triple("obscura-browser", "Browser Automation (Obscura)", "obscura --mcp"),
+            Triple("obscura-browser", "Browser Automation (Obscura)", "obscura mcp"),
             Triple("craft-anything", "Craft Anything (Reverse Engineering)", "craft-plus --mcp"),
             Triple("ghidra-arm64", "Ghidra ARM64 (Decompiler)", "analyzeHeadless"),
-            Triple("fetch", "Web Fetch (Live URLs)", "npx -y @modelcontextprotocol/server-fetch"),
+            Triple("fetch", "Web Fetch (Live URLs)", "npx -y fetch-mcp"),
             Triple("github", "GitHub (Repos & Issues)", "npx -y @modelcontextprotocol/server-github"),
         )
     }
