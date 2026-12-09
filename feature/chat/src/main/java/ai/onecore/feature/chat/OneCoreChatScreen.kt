@@ -12,7 +12,6 @@ import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
 import ai.onecore.core.orchestrator.CustomAgentManager
 import ai.onecore.core.orchestrator.CustomAgentProfile
-import ai.onecore.core.orchestrator.GoogleCliAccountManager
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModelOption
@@ -262,9 +261,6 @@ fun OneCoreChatScreen(
     var showObscuraSheet by remember { mutableStateOf(false) }
     var showGitHubSignIn by remember { mutableStateOf(false) }
     var pendingTokenRequest by remember { mutableStateOf<TokenRequestPayload?>(null) }
-    val googleAccountManager = remember(bridge) { GoogleCliAccountManager(bridge) }
-    var googleAccounts by remember { mutableStateOf(googleAccountManager.listAccounts()) }
-    var googleLoginStatus by remember { mutableStateOf<String?>(null) }
     val customAgentManager = remember(bridge) { CustomAgentManager(bridge) }
     var customAgents by remember { mutableStateOf(customAgentManager.loadAgents()) }
     var activeCustomAgent by remember { mutableStateOf<CustomAgentProfile?>(null) }
@@ -715,7 +711,7 @@ fun OneCoreChatScreen(
                     promptToAgent
                 }
                 val activeFlow = if (activeCustomAgent != null) {
-                    customAgentManager.runPrompt(activeCustomAgent!!, effectivePrompt, selectedModel, agentMode)
+                    customAgentManager.runPrompt(activeCustomAgent!!, effectivePrompt, selectedModel, agentMode) { vault.getToken(it) }
                 } else {
                     orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId) { vault.getToken(it) }
                 }
@@ -968,7 +964,6 @@ fun OneCoreChatScreen(
                 OneCoreTopBar(
                     activeAgent = activeAgent,
                     activeCustomAgent = activeCustomAgent,
-                    activeGoogleEmail = googleAccounts.firstOrNull { it.isActive }?.email,
                     selectedModel = selectedModel,
                     reasoningLevel = reasoningLevel,
                     agentMode = agentMode,
@@ -988,7 +983,7 @@ fun OneCoreChatScreen(
                             loadModels()
                         }
                     },
-                    onOpenGoogleAccounts = {
+                    onOpenCustomLogin = {
                         val ca = activeCustomAgent
                         if (ca != null) {
                             if (ca.authCommand.isNotBlank()) {
@@ -1011,9 +1006,6 @@ fun OneCoreChatScreen(
                             } else {
                                 showSettingsSheet = true
                             }
-                        } else {
-                            settingsInitialCategory = "google_accounts"
-                            showSettingsSheet = true
                         }
                     },
                     onNewChat = {
@@ -1433,50 +1425,6 @@ fun OneCoreChatScreen(
                     )
                 }
             },
-            googleAccounts = googleAccounts,
-            googleLoginStatus = googleLoginStatus,
-            onGoogleSignIn = {
-                if (googleLoginStatus != null) return@SettingsSheet
-                googleLoginStatus = "Preparing Gemini CLI..."
-                scope.launch {
-                    val result = googleAccountManager.startGoogleOAuthLogin(
-                        onStatus = { st -> scope.launch { googleLoginStatus = st } },
-                        onAuthUrl = { url ->
-                            scope.launch {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                                    )
-                                }
-                            }
-                        },
-                    )
-                    googleLoginStatus = null
-                    googleAccounts = googleAccountManager.listAccounts()
-                    result.fold(
-                        onSuccess = { email ->
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            activeAgent = AgentKind.GEMINI_CLI
-                            android.widget.Toast.makeText(context, "Signed in as $email", android.widget.Toast.LENGTH_SHORT).show()
-                        },
-                        onFailure = { err ->
-                            android.widget.Toast.makeText(context, "Google login failed: ${err.message}", android.widget.Toast.LENGTH_LONG).show()
-                        },
-                    )
-                }
-            },
-            onSwitchGoogleAccount = { email ->
-                if (googleAccountManager.switchAccount(email)) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    googleAccounts = googleAccountManager.listAccounts()
-                    activeAgent = AgentKind.GEMINI_CLI
-                    android.widget.Toast.makeText(context, "Switched to $email", android.widget.Toast.LENGTH_SHORT).show()
-                }
-            },
-            onRemoveGoogleAccount = { email ->
-                googleAccountManager.removeAccount(email)
-                googleAccounts = googleAccountManager.listAccounts()
-            },
             customAgents = customAgents,
             onDeleteCustomAgent = { agentId ->
                 customAgentManager.removeAgent(agentId)
@@ -1518,31 +1466,6 @@ fun OneCoreChatScreen(
     }
 
     if (showModelSheet) {
-        val geminiModels = remember {
-            listOf(
-                ModelOption(
-                    providerId = "gemini",
-                    modelId = "gemini-2.5-pro",
-                    displayName = "Gemini 2.5 Pro",
-                    isFree = true,
-                    supportsReasoning = true,
-                ),
-                ModelOption(
-                    providerId = "gemini",
-                    modelId = "gemini-2.5-flash",
-                    displayName = "Gemini 2.5 Flash",
-                    isFree = true,
-                    supportsReasoning = true,
-                ),
-                ModelOption(
-                    providerId = "gemini",
-                    modelId = "gemini-2.5-flash-lite",
-                    displayName = "Gemini 2.5 Flash Lite",
-                    isFree = true,
-                    supportsReasoning = false,
-                ),
-            )
-        }
         val customModels = remember(activeCustomAgent) {
             val ca = activeCustomAgent
             if (ca == null) emptyList()
@@ -1559,21 +1482,17 @@ fun OneCoreChatScreen(
                 }
             }
         }
-        val pickerModels = when {
-            activeCustomAgent != null -> customModels
-            activeAgent == AgentKind.GEMINI_CLI -> geminiModels
-            else -> availableModels
-        }
-        val pickerIntegrations = if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) availableIntegrations else emptyList()
-        val pickerSelected = when {
-            activeCustomAgent != null -> selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent?.id}" } ?: customModels.firstOrNull()
-            activeAgent == AgentKind.GEMINI_CLI -> selectedModel?.takeIf { it.providerId == "gemini" } ?: geminiModels.first()
-            else -> selectedModel
+        val pickerModels = if (activeCustomAgent != null) customModels else availableModels
+        val pickerIntegrations = if (activeCustomAgent == null) availableIntegrations else emptyList()
+        val pickerSelected = if (activeCustomAgent != null) {
+            selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent?.id}" } ?: customModels.firstOrNull()
+        } else {
+            selectedModel
         }
         ModelPickerSheet(
             models = pickerModels,
             integrations = pickerIntegrations,
-            isLoading = if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) modelsLoading else false,
+            isLoading = if (activeCustomAgent == null) modelsLoading else false,
             selected = pickerSelected,
             reasoningLevel = reasoningLevel,
             onSelectReasoning = {
@@ -1712,7 +1631,6 @@ fun OneCoreChatScreen(
 private fun OneCoreTopBar(
     activeAgent: AgentKind,
     activeCustomAgent: CustomAgentProfile? = null,
-    activeGoogleEmail: String? = null,
     selectedModel: ModelOption?,
     reasoningLevel: String,
     agentMode: String,
@@ -1720,7 +1638,7 @@ private fun OneCoreTopBar(
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
-    onOpenGoogleAccounts: () -> Unit = {},
+    onOpenCustomLogin: () -> Unit = {},
     onNewChat: () -> Unit,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
@@ -1748,11 +1666,11 @@ private fun OneCoreTopBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = when {
-                                    activeCustomAgent != null -> selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                text = if (activeCustomAgent != null) {
+                                    selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
                                         ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
-                                    activeAgent == AgentKind.GEMINI_CLI -> selectedModel?.takeIf { it.providerId == "gemini" }?.displayName ?: "Gemini 2.5 Pro"
-                                    else -> selectedModel?.displayName ?: "Big Pickle (Default)"
+                                } else {
+                                    selectedModel?.displayName ?: "Big Pickle (Default)"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
@@ -1760,10 +1678,10 @@ private fun OneCoreTopBar(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = when {
-                                    activeCustomAgent != null -> "${activeCustomAgent.displayName} · Isolated"
-                                    activeAgent == AgentKind.GEMINI_CLI -> "Gemini CLI · ${activeGoogleEmail ?: "Not signed in"}"
-                                    else -> "${activeAgent.displayName} · $reasoningLevel"
+                                text = if (activeCustomAgent != null) {
+                                    "${activeCustomAgent.displayName} · Isolated"
+                                } else {
+                                    "${activeAgent.displayName} · $reasoningLevel"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
@@ -1793,23 +1711,12 @@ private fun OneCoreTopBar(
                         )
                     }
                 }
-                if (activeCustomAgent != null || activeAgent == AgentKind.GEMINI_CLI) {
+                if (activeCustomAgent != null) {
                     Surface(
-                        onClick = onOpenGoogleAccounts,
+                        onClick = onOpenCustomLogin,
                         shape = OneCoreTokens.Radii.Pill,
-                        color = if (!activeGoogleEmail.isNullOrBlank()) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (!activeGoogleEmail.isNullOrBlank()) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.outlineVariant
-                            },
-                        ),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1818,12 +1725,8 @@ private fun OneCoreTopBar(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.AccountCircle,
-                                contentDescription = "Google Accounts",
-                                tint = if (!activeGoogleEmail.isNullOrBlank()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
+                                contentDescription = "Agent Login",
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp),
                             )
                         }

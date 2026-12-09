@@ -73,6 +73,7 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
         prompt: String,
         selectedModel: ModelOption?,
         agentMode: String = "build",
+        tokenProvider: (String) -> String? = { null },
     ): Flow<OrchestratorEvent> = flow {
         val isolatedHome = File(agent.homeDir).apply { mkdirs() }
         val step = AgentStep(
@@ -105,6 +106,10 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
                     put("NODE_EXTRA_CA_CERTS", certPath)
                     put("TERMUX_VERSION", "0.118.0")
                     put("ONECORE_AGENT_MODE", agentMode)
+                    tokenProvider("github")?.takeIf { it.isNotBlank() }?.let { gh ->
+                        put("GH_TOKEN", gh)
+                        put("GITHUB_TOKEN", gh)
+                    }
                     put(
                         "PATH",
                         "${isolatedHome.absolutePath}/.npm-global/bin:${isolatedHome.absolutePath}/.local/bin:" +
@@ -126,6 +131,10 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
 
         result.fold(
             onSuccess = { reply ->
+                val finalReply = OneCoreOrchestrator.processGitHubIssueTag(
+                    reply.ifBlank { "(No output from ${agent.displayName})" },
+                    tokenProvider("github"),
+                )
                 val done = step.copy(state = TaskStepState.COMPLETED)
                 emit(OrchestratorEvent.StepUpdate(done))
                 emit(
@@ -133,7 +142,7 @@ class CustomAgentManager(private val bridge: BridgeProcessManager) {
                         ChatMessage(
                             isUser = false,
                             agent = AgentKind.CUSTOM,
-                            text = reply.ifBlank { "(No output from ${agent.displayName})" },
+                            text = finalReply,
                             steps = listOf(done),
                         ),
                     ),

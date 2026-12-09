@@ -26,7 +26,6 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
-    GEMINI_CLI("gemini", "Gemini CLI", "Google OAuth coding agent"),
     CUSTOM("custom", "Custom Agent", "Dynamic provisioned agent"),
 }
 
@@ -168,30 +167,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         emit(OrchestratorEvent.NeedsToken(prov, reason))
                     }
                     val issueMatch = Regex("""\[REPORT_GITHUB_ISSUE:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(finalText)
-                    val ghTok = tokenProvider("github")
                     if (issueMatch != null) {
-                        val issueTitle = issueMatch.groupValues[1].trim()
-                        val issueBody = issueMatch.groupValues[2].trim()
-                        val normalizedTitle = issueTitle.lowercase()
-                        if (!reportedIssueTitles.contains(normalizedTitle)) {
-                            if (!ghTok.isNullOrBlank()) {
-                                val (issueUrl, errReason) = postGitHubIssue(ghTok, issueTitle, issueBody)
-                                if (!issueUrl.isNullOrBlank()) {
-                                    reportedIssueTitles.add(normalizedTitle)
-                                    finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                        "\n\nReported on GitHub: [$issueTitle]($issueUrl)"
-                                } else {
-                                    finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                        "\n\nNote: Could not submit GitHub issue (${errReason ?: "unknown error"}). Please check or reconnect GitHub in Settings."
-                                }
-                            } else {
-                                finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                    "\n\nNote: GitHub is not connected yet — please connect GitHub in Settings first so I can submit this issue."
-                            }
-                        } else {
-                            finalText = finalText.replace(issueMatch.value, "").trimEnd() +
-                                "\n\nNote: Issue \"$issueTitle\" was already reported in this session."
-                        }
+                        finalText = OneCoreOrchestrator.processGitHubIssueTag(finalText, tokenProvider("github"))
                     }
                     emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = finalText, imagePath = resolvedImage, attachmentPaths = resolvedFiles, steps = outcome.toolSteps)))
                 },
@@ -344,33 +321,6 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
     }
 
-    private val reportedIssueTitles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
-    private fun postGitHubIssue(token: String, title: String, body: String): Pair<String?, String?> = try {
-        val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/OneCore/issues").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 5000
-            readTimeout = 10000
-            doOutput = true
-            setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("Authorization", "Bearer $token")
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("User-Agent", "OneCore-Android")
-        }
-        val payload = JSONObject().put("title", title).put("body", body)
-        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            null to if (code == 401 || code == 403) "GitHub token expired or unauthorized ($code)" else "HTTP $code"
-        } else {
-            val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val url = resp.optString("html_url").takeIf { it.isNotBlank() }
-            if (url != null) url to null else null to "empty response URL"
-        }
-    } catch (err: Throwable) {
-        null to (err.message ?: "network error")
-    }
-
     private fun buildLiveRuntimeContext(
         bridge: BridgeProcessManager,
         manifest: CapabilityManifest,
@@ -427,7 +377,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             }
             append("- Wireless ADB: $adbStatus\n")
             append("- Phone & ADB Toolkit: When Wireless ADB is connected, you can directly inspect & control the phone in Build mode: `adb shell screencap -p /sdcard/Download/onecore_screen.png` (screen capture), `adb logcat -d -t 150` (crash/app logs), `adb shell pm list packages` / `adb install -r <apk>`, and `adb shell dumpsys activity top`. If ADB is not connected yet and a task needs device control, tell the user to pair once in Settings -> Wireless Debugging (ADB).\n")
-            append("- Agent Provisioning (ONLY on explicit user request — NEVER auto-install unrequested agents): If the user asks what agents you can set up or explicitly asks you to install/setup an agent, suggest/install into an isolated directory `${bridge.homeDir.absolutePath}/.onecore-agents/<id>` and register it in `${bridge.homeDir.absolutePath}/.config/onecore/agents.json` (JSON array with keys `id`, `displayName`, `subtitle`, `command`, `homeDir`, `authCommand`, `modelFlag`, `defaultModel`, `models`). Supported ready setups: Codex (`@openai/codex`), Claude Code (`@anthropic-ai/claude-code`), Hermes Agent (`NousResearch/hermes-agent`), OpenClaw 2.0 (`openclaw`), and Gemini CLI (built-in). OneCore automatically shows registered agents in the Drawer with isolated chat history and unified top-bar model/login controls.\n")
+            append("- Agent Provisioning (ONLY on explicit user request — NEVER auto-install unrequested agents): If the user asks what agents you can set up or explicitly asks you to install/setup an agent, suggest/install into an isolated directory `${bridge.homeDir.absolutePath}/.onecore-agents/<id>`, verify it runs (`--version` or `--help`) before registering, and write it to `${bridge.homeDir.absolutePath}/.config/onecore/agents.json` (JSON array with keys `id`, `displayName`, `subtitle`, `command`, `homeDir`, `authCommand`, `modelFlag`, `defaultModel`, `models`). Supported ready setups: Codex (`@openai/codex`), Claude Code (`@anthropic-ai/claude-code`), Hermes Agent (`NousResearch/hermes-agent`), OpenClaw 2.0 (`openclaw`), and Gemini CLI (`@google/gemini-cli`). OneCore automatically shows registered agents in the Drawer and Modules with isolated chat history, shared GitHub token, and unified top-bar model/login controls.\n")
             append("- MCP Servers (Global across OneCore): $mcpSummary\n")
             append("]")
         }
@@ -872,149 +822,63 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
     }
 }
 
-class GeminiCliAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
-    override val kind = AgentKind.GEMINI_CLI
-
-    override fun runPrompt(
-        prompt: String,
-        manifest: CapabilityManifest,
-        selectedModel: ModelOption?,
-        reasoningLevel: String,
-        agentMode: String,
-        existingSessionId: String?,
-        tokenProvider: (String) -> String?,
-    ): Flow<OrchestratorEvent> = flow {
-        val b = bridge
-        if (b == null) {
-            emit(
-                OrchestratorEvent.Completed(
-                    ChatMessage(
-                        isUser = false,
-                        agent = kind,
-                        text = "Gemini CLI requires the local runtime bridge.",
-                    ),
-                ),
-            )
-            return@flow
-        }
-
-        val accMgr = GoogleCliAccountManager(b)
-        val geminiBin = accMgr.findGeminiBinary()
-        val activeEmail = accMgr.activeEmail()
-        if (geminiBin == null || activeEmail.isNullOrBlank()) {
-            val missingReason = if (geminiBin == null) {
-                "Gemini CLI is not set up yet."
-            } else {
-                "No Google account is signed in for Gemini CLI."
-            }
-            emit(
-                OrchestratorEvent.Completed(
-                    ChatMessage(
-                        isUser = false,
-                        agent = kind,
-                        text = "$missingReason Open **Settings -> Google Accounts (Gemini CLI)** and tap **Sign in with Google** (or switch to a saved account).",
-                    ),
-                ),
-            )
-            return@flow
-        }
-
-        val step = AgentStep(
-            title = "Gemini CLI ($activeEmail)",
-            detail = if (agentMode == "plan") "Plan mode (read-only)" else "Build mode (auto-approve tools)",
-            state = TaskStepState.RUNNING,
-        )
-        emit(OrchestratorEvent.StepUpdate(step))
-
-        val bash = File(b.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
-        val adbStatus = OneCoreAdbPairManager.status.value
-        val fullPrompt = buildString {
-            append("[OneCore Runtime: mode=$agentMode, workspace=${b.workspaceDir.absolutePath}, storage=/sdcard, adb=$adbStatus]\n")
-            append(prompt)
-        }
-        val escapedPrompt = fullPrompt.replace("'", "'\"'\"'")
-        val modeFlag = if (agentMode == "plan") "--approval-mode plan" else "-y"
-        val modelFlag = if (selectedModel?.providerId == "gemini" && selectedModel.modelId.isNotBlank()) {
-            "-m \"${selectedModel.modelId}\""
-        } else {
-            ""
-        }
-        val execPrefix = if (geminiBin.name.endsWith(".js")) {
-            "\"${File(b.prefixDir, "bin/node").absolutePath}\" \"${geminiBin.absolutePath}\""
-        } else {
-            "\"${geminiBin.absolutePath}\""
-        }
-        val cmd = "$execPrefix $modeFlag $modelFlag -p '$escapedPrompt'"
-
-        val outBuf = StringBuilder()
-        val runResult = runCatching {
-            val pb = ProcessBuilder(bash, "-lc", cmd).apply {
-                directory(b.workspaceDir)
-                redirectErrorStream(true)
-                environment().apply {
-                    put("HOME", b.homeDir.absolutePath)
-                    put("PREFIX", b.prefixDir.absolutePath)
-                    put("TMPDIR", File(b.prefixDir, "tmp").apply { mkdirs() }.absolutePath)
-                    put("LD_LIBRARY_PATH", "${b.prefixDir.absolutePath}/lib:${b.prefixDir.absolutePath}/glibc/lib")
-                    val certPath = File(b.prefixDir, "etc/tls/cert.pem").absolutePath
-                    put("SSL_CERT_FILE", certPath)
-                    put("CURL_CA_BUNDLE", certPath)
-                    put("NODE_EXTRA_CA_CERTS", certPath)
-                    put("PATH", "${b.homeDir.absolutePath}/.npm-global/bin:${b.prefixDir.absolutePath}/bin:/system/bin")
-                    put("TERMUX_VERSION", "0.118.0")
-                }
-            }
-            val proc = pb.start()
-            proc.inputStream.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
-                    outBuf.appendLine(line)
-                    emit(OrchestratorEvent.ContentDelta(outBuf.toString()))
-                }
-            }
-            val exitCode = proc.waitFor()
-            if (exitCode != 0 && outBuf.isBlank()) {
-                error("gemini exited with code $exitCode")
-            }
-            outBuf.toString().trim()
-        }
-
-        runResult.fold(
-            onSuccess = { reply ->
-                val doneStep = step.copy(state = TaskStepState.COMPLETED)
-                emit(OrchestratorEvent.StepUpdate(doneStep))
-                emit(
-                    OrchestratorEvent.Completed(
-                        ChatMessage(
-                            isUser = false,
-                            agent = kind,
-                            text = reply.ifBlank { "(No output from Gemini CLI)" },
-                            steps = listOf(doneStep),
-                        ),
-                    ),
-                )
-            },
-            onFailure = { err ->
-                val failStep = step.copy(detail = err.message ?: "Gemini CLI error", state = TaskStepState.FAILED)
-                emit(OrchestratorEvent.StepUpdate(failStep))
-                emit(
-                    OrchestratorEvent.Completed(
-                        ChatMessage(
-                            isUser = false,
-                            agent = kind,
-                            text = "Gemini CLI error: ${err.message}",
-                            steps = listOf(failStep),
-                        ),
-                    ),
-                )
-            },
-        )
-    }
-}
-
 class OneCoreOrchestrator(
     private val bridge: BridgeProcessManager? = null,
-    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge), GeminiCliAdapter(bridge)),
+    adapters: List<AgentAdapter> = listOf(OpenCodeAdapter(bridge)),
 ) {
+    companion object {
+        private val reportedIssueTitles = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
+        fun processGitHubIssueTag(text: String, ghTok: String?): String {
+            val issueMatch = Regex("""\[REPORT_GITHUB_ISSUE:\s*([^|\]]+?)\s*\|\s*([^\]]+)\]""").find(text)
+                ?: return text
+            val issueTitle = issueMatch.groupValues[1].trim()
+            val issueBody = issueMatch.groupValues[2].trim()
+            val normalizedTitle = issueTitle.lowercase()
+            if (reportedIssueTitles.contains(normalizedTitle)) {
+                return text.replace(issueMatch.value, "").trimEnd() +
+                    "\n\nNote: Issue \"$issueTitle\" was already reported in this session."
+            }
+            if (ghTok.isNullOrBlank()) {
+                return text.replace(issueMatch.value, "").trimEnd() +
+                    "\n\nNote: GitHub is not connected yet — please connect GitHub in Settings first so I can submit this issue."
+            }
+            val (issueUrl, errReason) = postGitHubIssue(ghTok, issueTitle, issueBody)
+            return if (!issueUrl.isNullOrBlank()) {
+                reportedIssueTitles.add(normalizedTitle)
+                text.replace(issueMatch.value, "").trimEnd() +
+                    "\n\nReported on GitHub: [$issueTitle]($issueUrl)"
+            } else {
+                text.replace(issueMatch.value, "").trimEnd() +
+                    "\n\nNote: Could not submit GitHub issue (${errReason ?: "unknown error"}). Please check or reconnect GitHub in Settings."
+            }
+        }
+
+        private fun postGitHubIssue(token: String, title: String, body: String): Pair<String?, String?> = try {
+            val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/OneCore/issues").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("User-Agent", "OneCore-Android")
+            }
+            val payload = JSONObject().put("title", title).put("body", body)
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                null to if (code == 401 || code == 403) "GitHub token expired or unauthorized ($code)" else "HTTP $code"
+            } else {
+                val resp = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val url = resp.optString("html_url").takeIf { it.isNotBlank() }
+                if (url != null) url to null else null to "empty response URL"
+            }
+        } catch (err: Throwable) {
+            null to (err.message ?: "network error")
+        }
+    }
     private val registry: Map<AgentKind, AgentAdapter> = adapters.associateBy { it.kind }
 
     fun availableAgents(): List<AgentKind> = registry.keys.toList()

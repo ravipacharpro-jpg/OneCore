@@ -4,7 +4,6 @@ import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.CustomAgentProfile
-import ai.onecore.core.orchestrator.GoogleCliAccount
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
@@ -31,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -113,11 +111,6 @@ fun SettingsSheet(
     onOpenSetup: () -> Unit,
     onOpenObscura: () -> Unit,
     onRequestToken: (String) -> Unit,
-    googleAccounts: List<GoogleCliAccount> = emptyList(),
-    googleLoginStatus: String? = null,
-    onGoogleSignIn: () -> Unit = {},
-    onSwitchGoogleAccount: (String) -> Unit = {},
-    onRemoveGoogleAccount: (String) -> Unit = {},
     customAgents: List<CustomAgentProfile> = emptyList(),
     onDeleteCustomAgent: (String) -> Unit = {},
     initialCategory: String? = null,
@@ -159,7 +152,6 @@ fun SettingsSheet(
                             "mcp" -> "MCP Servers"
                             "sync" -> "Cloud Backup & Sync"
                             "accounts" -> "Token Vault"
-                            "google_accounts" -> "Google Accounts (Gemini CLI)"
                             "voice" -> "Voice & Appearance"
                             else -> "Settings"
                         },
@@ -265,21 +257,6 @@ fun SettingsSheet(
                             title = "GitHub",
                             subtitle = if (gh?.isConnected == true) "Connected as ${gh.accountLabel}" else "Browser OAuth & Personal Token",
                             onClick = { onRequestToken("github") },
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
-                        SettingsGroupRow(
-                            icon = Icons.Rounded.AccountCircle,
-                            badgeColor = Color(0xFF4285F4),
-                            title = "Google Accounts (Gemini CLI)",
-                            subtitle = run {
-                                val activeAcc = googleAccounts.firstOrNull { it.isActive }
-                                when {
-                                    activeAcc != null -> "${googleAccounts.size} saved · Active: ${activeAcc.email}"
-                                    googleAccounts.isNotEmpty() -> "${googleAccounts.size} saved · Tap to switch"
-                                    else -> "Sign in with Google & switch accounts"
-                                }
-                            },
-                            onClick = { category = "google_accounts" },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
                         SettingsGroupRow(
@@ -393,8 +370,6 @@ fun SettingsSheet(
                                     onOpenObscura()
                                 } else if (info.module == ManagedModuleId.OPENCODE) {
                                     onSelectAgent(AgentKind.OPENCODE)
-                                } else if (info.module == ManagedModuleId.GEMINI_CLI && info.state is ModuleInstallState.Installed) {
-                                    onSelectAgent(AgentKind.GEMINI_CLI)
                                 }
                             },
                             shape = OneCoreTokens.Radii.Card,
@@ -695,107 +670,6 @@ fun SettingsSheet(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text("Add Token")
-                            }
-                        }
-                    }
-                }
-                "google_accounts" -> {
-                    Surface(
-                        shape = OneCoreTokens.Radii.Card,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Multi-Account Google Login", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Sign in with Google for Gemini CLI. Saved accounts stay logged in — tap Switch anytime with zero re-login.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            googleLoginStatus?.let { status ->
-                                Text(
-                                    text = status,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            androidx.compose.material3.Button(
-                                onClick = onGoogleSignIn,
-                                enabled = googleLoginStatus == null,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(if (googleLoginStatus == null) "+ Sign in with Google" else "Signing in...")
-                            }
-                        }
-                    }
-                    if (googleAccounts.isEmpty()) {
-                        Text(
-                            text = "No Google accounts saved yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    } else {
-                        googleAccounts.forEach { acc ->
-                            Surface(
-                                shape = OneCoreTokens.Radii.Card,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (acc.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                ),
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.weight(1f),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.AccountCircle,
-                                            contentDescription = null,
-                                            tint = if (acc.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp),
-                                        )
-                                        Text(
-                                            text = acc.email,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = if (acc.isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(
-                                            onClick = { if (!acc.isActive) onSwitchGoogleAccount(acc.email) },
-                                            shape = OneCoreTokens.Radii.Pill,
-                                            color = if (acc.isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                if (acc.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                            ),
-                                        ) {
-                                            Text(
-                                                text = if (acc.isActive) "Active" else "Switch",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (acc.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            )
-                                        }
-                                        IconButton(onClick = { onRemoveGoogleAccount(acc.email) }, modifier = Modifier.size(30.dp)) {
-                                            Icon(
-                                                Icons.Rounded.Delete,
-                                                contentDescription = "Remove account",
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
