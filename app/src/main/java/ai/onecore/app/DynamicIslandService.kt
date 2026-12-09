@@ -1105,6 +1105,17 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 centerY + eyeH / 2f + lookY,
             )
             canvas.drawRoundRect(eyeRect, r, r, eyePaint)
+
+            // Crisp specular highlight when eyes are open
+            if (openRatio > 0.55f) {
+                eyePaint.color = Color.parseColor("#E9FFF4")
+                eyePaint.alpha = 215
+                val hlR = dpF(1.05f)
+                val hlY = centerY - eyeH * 0.24f + lookY
+                canvas.drawCircle(centerX - gap / 2f - eyeW * 0.62f + lookX, hlY, hlR, eyePaint)
+                canvas.drawCircle(centerX + gap / 2f + eyeW * 0.38f + lookX, hlY, hlR, eyePaint)
+                eyePaint.alpha = 255
+            }
         }
 
         private fun drawMiniBars(canvas: Canvas, startX: Float, centerY: Float, count: Int, amp: Float) {
