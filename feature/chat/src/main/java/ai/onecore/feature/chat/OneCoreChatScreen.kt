@@ -12,6 +12,7 @@ import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
 import ai.onecore.core.orchestrator.CustomAgentManager
 import ai.onecore.core.orchestrator.CustomAgentProfile
+import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModelOption
@@ -30,7 +31,10 @@ import ai.onecore.core.vault.TokenRequestSheet
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.browser.ObscuraBrowserSheet
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -38,6 +42,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.provider.Settings
@@ -273,6 +278,28 @@ fun OneCoreChatScreen(
     var speechRate by remember { mutableFloatStateOf(uiPrefs.getFloat("tts_speech_rate", 0.90f)) }
     var voiceAutoSend by remember { mutableStateOf(uiPrefs.getBoolean("voice_auto_send", false)) }
     var pendingVoiceSend by remember { mutableStateOf(false) }
+    val agentTabSnapshots = remember {
+        mutableMapOf<String, Pair<Pair<String, String?>, Pair<List<ChatMessage>, ModelOption?>>>()
+    }
+    DisposableEffect(context) {
+        val voiceCmdReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val cmd = intent?.getStringExtra(DynamicIslandPrefs.EXTRA_COMMAND)?.trim().orEmpty()
+                if (cmd.isNotEmpty()) {
+                    input = TextFieldValue(cmd)
+                    pendingVoiceSend = true
+                }
+            }
+        }
+        val filter = IntentFilter(DynamicIslandPrefs.ACTION_VOICE_AGENT_COMMAND)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(voiceCmdReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            context.registerReceiver(voiceCmdReceiver, filter)
+        }
+        onDispose { runCatching { context.unregisterReceiver(voiceCmdReceiver) } }
+    }
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -592,32 +619,47 @@ fun OneCoreChatScreen(
     }
 
     fun switchAgent(kind: AgentKind, custom: CustomAgentProfile?) {
-        val activeRunId = activeRemoteSessionId
-        activeRemoteSessionId = null
-        activeRunJob?.cancel()
-        activeRunJob = null
-        orchestrator.abortSession(activeRunId)
-        isRunning = false
+        val currentKey = activeCustomAgent?.id ?: "opencode"
+        val targetKey = custom?.id ?: "opencode"
+        if (currentKey == targetKey && activeAgent == kind) return
+
+        // Non-destructive switch: snapshot current agent's session without killing background runs.
+        agentTabSnapshots[currentKey] = (currentSessionId to chatRemoteSessionId) to (messages.toList() to selectedModel)
+        runCatching {
+            if (messages.isNotEmpty()) {
+                resolvedHistoryRepo.saveSession(currentSessionId, activeAgent, messages.toList(), chatRemoteSessionId)
+            }
+        }
+
         streamingText = ""
         displayedStreamText = ""
         imageGenProgress = null
         liveSteps.clear()
 
-        if (activeCustomAgent?.id != custom?.id || (custom == null && activeAgent != kind)) {
-            activeCustomAgent = custom
-            activeAgent = kind
-            messages.clear()
+        activeCustomAgent = custom
+        activeAgent = kind
+
+        val restored = agentTabSnapshots[targetKey]
+        messages.clear()
+        if (restored != null) {
+            currentSessionId = restored.first.first
+            chatRemoteSessionId = restored.first.second
+            messages.addAll(restored.second.first)
+            selectedModel = restored.second.second
+        } else {
             currentSessionId = resolvedHistoryRepo.newSessionId()
             chatRemoteSessionId = null
-            selectedModel = if (custom != null) {
-                val m = custom.defaultModel.ifBlank { custom.models.firstOrNull().orEmpty() }
-                if (m.isNotBlank()) ModelOption("custom:${custom.id}", m, m, isFree = true, supportsReasoning = false) else null
-            } else {
-                restoreOpenCodeModel()
-            }
-            if (custom == null && availableModels.isEmpty()) {
-                loadModels()
-            }
+            selectedModel = runCatching {
+                if (custom != null) {
+                    val m = custom.defaultModel.ifBlank { custom.models.firstOrNull().orEmpty() }
+                    if (m.isNotBlank()) ModelOption("custom:${custom.id}", m, m, isFree = true, supportsReasoning = false) else null
+                } else {
+                    restoreOpenCodeModel()
+                }
+            }.getOrNull()
+        }
+        if (custom == null && availableModels.isEmpty()) {
+            runCatching { loadModels() }
         }
     }
 

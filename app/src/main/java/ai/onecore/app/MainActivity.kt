@@ -3,6 +3,7 @@ package ai.onecore.app
 import ai.onecore.core.design.OneCoreTheme
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
+import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreAgentService
 import ai.onecore.core.vault.VaultRepository
@@ -51,6 +52,9 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 bridge.ensureStarted()
                 OneCoreAgentService.start(applicationContext, "OpenCode Workspace active")
+                if (DynamicIslandPrefs.isEnabled(applicationContext) && DynamicIslandPrefs.hasOverlayPermission(applicationContext)) {
+                    DynamicIslandPrefs.startService(applicationContext)
+                }
             }
             DisposableEffect(Unit) {
                 val exitReceiver = object : BroadcastReceiver() {

@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -43,6 +45,22 @@
             android:name="ai.onecore.core.orchestrator.OneCoreAgentService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".DynamicIslandService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|dataSync" />
+        <service
+            android:name="ai.onecore.core.orchestrator.OneCoreAccessibilityService"
+            android:exported="false"
+            android:label="OneCore Voice Control"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/onecore_accessibility_service" />
+        </service>
         <receiver
             android:name="ai.onecore.core.orchestrator.OneCoreAdbPairReceiver"
             android:exported="false" />

@@ -4,13 +4,16 @@ import ai.onecore.core.design.OneCoreTokens
 import ai.onecore.core.orchestrator.AgentKind
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.CustomAgentProfile
+import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.ManagedModuleId
 import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
+import ai.onecore.core.orchestrator.OneCoreAccessibilityService
 import ai.onecore.core.orchestrator.OneCoreAdbPairManager
 import ai.onecore.core.vault.CapabilityManifest
 import ai.onecore.core.vault.VaultRepository
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -605,6 +608,204 @@ fun SettingsSheet(
                             checked = voiceAutoSend,
                             onCheckedChange = onChangeVoiceAutoSend,
                         )
+                    }
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Text(
+                        "Dynamic Island Voice Assistant",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    var islandEnabled by remember { mutableStateOf(DynamicIslandPrefs.isEnabled(context)) }
+                    var handsFreeWake by remember { mutableStateOf(DynamicIslandPrefs.isHandsFreeWakeWord(context)) }
+                    var wakeWordDraft by remember { mutableStateOf(DynamicIslandPrefs.getWakeWord(context)) }
+                    var voiceGender by remember { mutableStateOf(DynamicIslandPrefs.getVoiceGender(context)) }
+                    var islandApi by remember { mutableStateOf(DynamicIslandPrefs.getApiProvider(context)) }
+                    var hasOverlayPerm by remember { mutableStateOf(DynamicIslandPrefs.hasOverlayPermission(context)) }
+                    var accessibilityOn by remember { mutableStateOf(OneCoreAccessibilityService.isEnabled()) }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Apple-Style Dynamic Island", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                if (hasOverlayPerm) "Global floating voice pill across all apps" else "Tap to grant Display Over Other Apps permission",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = islandEnabled && hasOverlayPerm,
+                            onCheckedChange = { wantOn ->
+                                hasOverlayPerm = DynamicIslandPrefs.hasOverlayPermission(context)
+                                if (wantOn && !hasOverlayPerm) {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(
+                                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                Uri.parse("package:${context.packageName}"),
+                                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                } else {
+                                    islandEnabled = wantOn
+                                    DynamicIslandPrefs.setEnabled(context, wantOn)
+                                    if (wantOn) {
+                                        DynamicIslandPrefs.startService(context)
+                                    } else {
+                                        DynamicIslandPrefs.stopService(context)
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Hands-Free Wake Word", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text("Listen passively for your custom wake phrase", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(
+                            checked = handsFreeWake,
+                            onCheckedChange = { enabled ->
+                                handsFreeWake = enabled
+                                DynamicIslandPrefs.setHandsFreeWakeWord(context, enabled)
+                                DynamicIslandPrefs.refreshService(context)
+                            },
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = wakeWordDraft,
+                            onValueChange = { wakeWordDraft = it },
+                            label = { Text("Custom Wake Word") },
+                            placeholder = { Text("Hey OneCore") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                DynamicIslandPrefs.setWakeWord(context, wakeWordDraft)
+                                wakeWordDraft = DynamicIslandPrefs.getWakeWord(context)
+                                DynamicIslandPrefs.refreshService(context)
+                            },
+                        ) {
+                            Text("Save")
+                        }
+                    }
+
+                    Text("Assistant Voice Gender", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("female" to "Female Voice", "male" to "Male Voice").forEach { (id, label) ->
+                            val active = voiceGender == id
+                            Surface(
+                                onClick = {
+                                    voiceGender = id
+                                    DynamicIslandPrefs.setVoiceGender(context, id)
+                                    DynamicIslandPrefs.refreshService(context)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = OneCoreTokens.Radii.Card,
+                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Voice AI Engine (API)", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "auto" to "Auto",
+                            "gemini" to "Gemini",
+                            "openai" to "OpenAI",
+                            "anthropic" to "Claude",
+                            "openrouter" to "Router",
+                        ).forEach { (id, label) ->
+                            val active = islandApi == id
+                            Surface(
+                                onClick = {
+                                    islandApi = id
+                                    DynamicIslandPrefs.setApiProvider(context, id)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = OneCoreTokens.Radii.Card,
+                                color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                ),
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            accessibilityOn = OneCoreAccessibilityService.isEnabled()
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                        shape = OneCoreTokens.Radii.Card,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text("Screen & Device Control (Accessibility)", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text("Allow voice reading of screen, Back/Home & screenshots", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text(
+                                text = if (accessibilityOn) "Active" else "Enable",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (accessibilityOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 

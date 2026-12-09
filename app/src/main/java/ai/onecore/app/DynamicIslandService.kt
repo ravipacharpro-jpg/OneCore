@@ -1,0 +1,841 @@
+package ai.onecore.app
+
+import ai.onecore.core.orchestrator.DynamicIslandPrefs
+import ai.onecore.core.orchestrator.OneCoreAccessibilityService
+import ai.onecore.core.vault.VaultRepository
+import android.animation.ValueAnimator
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.OvershootInterpolator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.sin
+
+class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
+
+    private enum class IslandState { IDLE, LISTENING, THINKING, SPEAKING, MENU }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var windowManager: WindowManager? = null
+    private var islandView: DynamicIslandView? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+
+    private var speechRecognizer: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    private var currentState = IslandState.IDLE
+    private var awaitingCommandAfterWake = false
+    private var statusText = "OneCore"
+    private var subText = ""
+    private var currentRms = 0f
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+        tts = TextToSpeech(this, this)
+        startForegroundNotification()
+        attachOverlayIfPermitted()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            DynamicIslandPrefs.ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            DynamicIslandPrefs.ACTION_REFRESH -> {
+                applyVoicePreferences()
+                if (DynamicIslandPrefs.isHandsFreeWakeWord(this) && currentState == IslandState.IDLE) {
+                    scheduleWakeListening(400L)
+                }
+            }
+            else -> {
+                attachOverlayIfPermitted()
+                if (DynamicIslandPrefs.isHandsFreeWakeWord(this) && currentState == IslandState.IDLE) {
+                    scheduleWakeListening(600L)
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = null
+        runCatching {
+            tts?.stop()
+            tts?.shutdown()
+        }
+        tts = null
+        detachOverlay()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onInit(status: Int) {
+        ttsReady = status == TextToSpeech.SUCCESS
+        if (ttsReady) {
+            applyVoicePreferences()
+            tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {
+                    mainHandler.post {
+                        if (utteranceId == "wake_ack") {
+                            awaitingCommandAfterWake = true
+                            startListening(isWakePass = false)
+                        } else if (currentState == IslandState.SPEAKING) {
+                            transitionTo(IslandState.IDLE, "OneCore", "")
+                            if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                                scheduleWakeListening(1200L)
+                            }
+                        }
+                    }
+                }
+
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    mainHandler.post {
+                        transitionTo(IslandState.IDLE, "OneCore", "")
+                    }
+                }
+            })
+        }
+    }
+
+    private fun applyVoicePreferences() {
+        val engine = tts ?: return
+        if (!ttsReady) return
+        val prefs = getSharedPreferences("onecore_ui_prefs", Context.MODE_PRIVATE)
+        val gender = DynamicIslandPrefs.getVoiceGender(this)
+        val speed = prefs.getFloat("tts_speed", 1.0f).coerceIn(0.6f, 1.8f)
+
+        val locale = Locale("hi", "IN")
+        if (engine.isLanguageAvailable(locale) >= TextToSpeech.LANG_AVAILABLE) {
+            engine.language = locale
+        } else {
+            engine.language = Locale.US
+        }
+        engine.setSpeechRate(speed)
+        engine.setPitch(if (gender == "male") 0.82f else 1.08f)
+
+        runCatching {
+            val voices = engine.voices?.toList().orEmpty()
+            val targetVoice = voices.firstOrNull { v ->
+                val n = v.name.lowercase()
+                val langMatch = v.locale.language == "hi" || v.locale.language == "en"
+                val genderMatch = if (gender == "male") {
+                    n.contains("male") || n.contains("-m-") || n.contains("iom") || n.contains("hin-m")
+                } else {
+                    n.contains("female") || n.contains("-f-") || n.contains("iof") || n.contains("hin-f")
+                }
+                langMatch && genderMatch
+            }
+            if (targetVoice != null) {
+                engine.voice = targetVoice
+            }
+        }
+    }
+
+    private fun startForegroundNotification() {
+        val channelId = "onecore_dynamic_island"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (nm != null && nm.getNotificationChannel(channelId) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "OneCore Dynamic Island", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+        }
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val openPi = PendingIntent.getActivity(
+            this, 21, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = Intent(this, DynamicIslandService::class.java).setAction(DynamicIslandPrefs.ACTION_STOP)
+        val stopPi = PendingIntent.getService(
+            this, 22, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, channelId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notif = builder
+            .setContentTitle("OneCore Voice Island")
+            .setContentText("Wake word: \"${DynamicIslandPrefs.getWakeWord(this)}\"")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setContentIntent(openPi)
+            .addAction(Notification.Action.Builder(null, "Turn Off", stopPi).build())
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                4109,
+                notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        } else {
+            startForeground(4109, notif)
+        }
+    }
+
+    private fun attachOverlayIfPermitted() {
+        if (!DynamicIslandPrefs.hasOverlayPermission(this) || islandView != null) return
+        val wm = windowManager ?: return
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(6)
+        }
+        val view = DynamicIslandView(this)
+        layoutParams = lp
+        islandView = view
+        runCatching { wm.addView(view, lp) }
+    }
+
+    private fun detachOverlay() {
+        val v = islandView ?: return
+        runCatching { windowManager?.removeView(v) }
+        islandView = null
+        layoutParams = null
+    }
+
+    private fun transitionTo(state: IslandState, title: String, subtitle: String) {
+        currentState = state
+        statusText = title
+        subText = subtitle
+        islandView?.animateToState(state)
+    }
+
+    private fun scheduleWakeListening(delayMs: Long) {
+        mainHandler.removeCallbacks(wakeRunnable)
+        mainHandler.postDelayed(wakeRunnable, delayMs)
+    }
+
+    private val wakeRunnable = Runnable {
+        if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+            startListening(isWakePass = true)
+        }
+    }
+
+    private fun startListening(isWakePass: Boolean) {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            transitionTo(IslandState.SPEAKING, "Speech unavailable", "Enable Google Speech Services")
+            speak("Speech recognition is not available on this device.")
+            return
+        }
+        runCatching { speechRecognizer?.destroy() }
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (!isWakePass) {
+                        transitionTo(IslandState.LISTENING, "Listening...", "Speak your command")
+                    }
+                }
+
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {
+                    currentRms = ((rmsdB + 2f) / 12f).coerceIn(0.05f, 1.0f)
+                    islandView?.invalidate()
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    if (isWakePass) {
+                        if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                            scheduleWakeListening(1500L)
+                        }
+                    } else {
+                        transitionTo(IslandState.IDLE, "OneCore", "")
+                        if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                            scheduleWakeListening(1200L)
+                        }
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()?.trim().orEmpty()
+                    handleSpeechResult(spoken, isWakePass)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (!isWakePass) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            ?.firstOrNull()?.trim().orEmpty()
+                        if (partial.isNotEmpty()) {
+                            subText = partial
+                            islandView?.invalidate()
+                        }
+                    }
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+
+        val recIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        if (!isWakePass) {
+            transitionTo(IslandState.LISTENING, "Listening...", "Speak now")
+        }
+        runCatching { speechRecognizer?.startListening(recIntent) }
+    }
+
+    private fun stopListening() {
+        runCatching { speechRecognizer?.stopListening() }
+    }
+
+    private fun handleSpeechResult(spoken: String, isWakePass: Boolean) {
+        if (spoken.isBlank()) {
+            transitionTo(IslandState.IDLE, "OneCore", "")
+            if (DynamicIslandPrefs.isHandsFreeWakeWord(this)) scheduleWakeListening(1200L)
+            return
+        }
+
+        if (isWakePass) {
+            val wake = DynamicIslandPrefs.getWakeWord(this).lowercase()
+            val lower = spoken.lowercase()
+            val idx = lower.indexOf(wake)
+            if (idx < 0) {
+                if (currentState == IslandState.IDLE && DynamicIslandPrefs.isHandsFreeWakeWord(this)) {
+                    scheduleWakeListening(900L)
+                }
+                return
+            }
+            val remainder = spoken.substring(idx + wake.length).trim(' ', ',', '.')
+            if (remainder.isBlank()) {
+                transitionTo(IslandState.LISTENING, "Yes?", "Listening...")
+                speak("Haan, boliye?", utteranceId = "wake_ack")
+                return
+            }
+            processVoiceCommand(remainder)
+        } else {
+            awaitingCommandAfterWake = false
+            processVoiceCommand(spoken)
+        }
+    }
+
+    private fun processVoiceCommand(command: String) {
+        val lower = command.lowercase()
+        transitionTo(IslandState.THINKING, "Thinking...", command)
+
+        // 1. Direct Island / App / Device controls
+        when {
+            lower.contains("island band") || lower.contains("turn off island") || lower.contains("close island") -> {
+                speak("Dynamic Island band kar raha hoon.")
+                mainHandler.postDelayed({ DynamicIslandPrefs.stopService(this) }, 1400L)
+                return
+            }
+            lower.contains("open app") || lower.contains("onecore kholo") || lower.contains("app kholo") -> {
+                openMainApp()
+                transitionTo(IslandState.SPEAKING, "Opening OneCore", command)
+                speak("OneCore open kar raha hoon.")
+                return
+            }
+            lower.contains("wifi") || lower.contains("wi-fi") -> {
+                val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    Intent(Settings.Panel.ACTION_WIFI)
+                } else {
+                    Intent(Settings.ACTION_WIFI_SETTINGS)
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { startActivity(intent) }
+                transitionTo(IslandState.SPEAKING, "Wi-Fi Panel", "Opened Wi-Fi settings")
+                speak("Wi-Fi settings khol di hain.")
+                return
+            }
+            lower.contains("bluetooth") -> {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                transitionTo(IslandState.SPEAKING, "Bluetooth", "Opened Bluetooth settings")
+                speak("Bluetooth settings khol di hain.")
+                return
+            }
+            lower.contains("phone settings") || lower.contains("system settings") -> {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+                transitionTo(IslandState.SPEAKING, "Settings", "Opened Android settings")
+                speak("Phone settings khol di hain.")
+                return
+            }
+            lower.contains("read screen") || lower.contains("screen padho") || lower.contains("screen par kya") -> {
+                if (!OneCoreAccessibilityService.isEnabled()) {
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
+                    speak("Screen padhne ke liye Android Accessibility me OneCore Voice Control on karein.")
+                    return
+                }
+                val summary = OneCoreAccessibilityService.readScreenSummary().ifBlank { "Screen par koi readable text nahi mila." }
+                transitionTo(IslandState.SPEAKING, "Screen Summary", summary.take(80))
+                speak(summary.take(260))
+                return
+            }
+            lower == "back" || lower.contains("go back") || lower.contains("peeche jao") -> {
+                if (OneCoreAccessibilityService.performBack()) {
+                    transitionTo(IslandState.IDLE, "OneCore", "")
+                } else {
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
+                    speak("Back action ke liye Accessibility permission on karein.")
+                }
+                return
+            }
+            lower == "home" || lower.contains("go home") || lower.contains("home screen") -> {
+                OneCoreAccessibilityService.performHome()
+                transitionTo(IslandState.IDLE, "OneCore", "")
+                return
+            }
+            lower.contains("notification") -> {
+                OneCoreAccessibilityService.openNotifications()
+                transitionTo(IslandState.IDLE, "OneCore", "")
+                return
+            }
+            lower.contains("screenshot") -> {
+                if (OneCoreAccessibilityService.takeScreenshot()) {
+                    transitionTo(IslandState.SPEAKING, "Screenshot", "Captured")
+                    speak("Screenshot le liya.")
+                } else {
+                    transitionTo(IslandState.SPEAKING, "Accessibility Off", "Enable OneCore Voice Control")
+                    speak("Screenshot ke liye Accessibility permission on karein.")
+                }
+                return
+            }
+        }
+
+        // 2. Agent / Bug Report / Setup / Terminal commands -> dispatch to OneCore Agent
+        val isAgentTask = listOf(
+            "setup", "codex", "gemini", "hermes", "claude", "opencode", "openclaw",
+            "bug", "issue", "report", "agent", "terminal", "adb", "build", "apk",
+        ).any { lower.contains(it) }
+
+        if (isAgentTask) {
+            dispatchCommandToOneCoreAgent(command)
+            transitionTo(IslandState.SPEAKING, "Sent to Agent", command)
+            speak("Command OneCore agent ko bhej di hai.")
+            return
+        }
+
+        // 3. Any available API / Model response
+        serviceScope.launch {
+            val reply = withContext(Dispatchers.IO) { queryAvailableApi(command) }
+            if (reply != null) {
+                transitionTo(IslandState.SPEAKING, "OneCore AI", reply)
+                speak(reply)
+            } else {
+                dispatchCommandToOneCoreAgent(command)
+                transitionTo(IslandState.SPEAKING, "Sent to OpenCode", command)
+                speak("Koi direct API key set nahi hai, command OpenCode agent ko bhej di hai.")
+            }
+        }
+    }
+
+    private fun dispatchCommandToOneCoreAgent(command: String) {
+        val intent = Intent(DynamicIslandPrefs.ACTION_VOICE_AGENT_COMMAND)
+            .setPackage(packageName)
+            .putExtra(DynamicIslandPrefs.EXTRA_COMMAND, command)
+        sendBroadcast(intent)
+        openMainApp(extraCommand = command)
+    }
+
+    private fun openMainApp(extraCommand: String? = null) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            if (!extraCommand.isNullOrBlank()) {
+                putExtra(DynamicIslandPrefs.EXTRA_COMMAND, extraCommand)
+            }
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    private fun queryAvailableApi(prompt: String): String? {
+        val vault = VaultRepository(this)
+        val preferred = DynamicIslandPrefs.getApiProvider(this)
+        val order = if (preferred == "auto") {
+            listOf("gemini", "openai", "anthropic", "openrouter", "groq")
+        } else {
+            listOf(preferred, "gemini", "openai", "anthropic", "openrouter", "groq").distinct()
+        }
+
+        for (provider in order) {
+            val token = vault.getToken(provider) ?: continue
+            val result = when (provider) {
+                "gemini" -> callGeminiApi(token, prompt)
+                "openai" -> callOpenAiCompatible("https://api.openai.com/v1/chat/completions", "gpt-4o-mini", token, prompt)
+                "openrouter" -> callOpenAiCompatible("https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini", token, prompt)
+                "groq" -> callOpenAiCompatible("https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile", token, prompt)
+                "anthropic" -> callAnthropicApi(token, prompt)
+                else -> null
+            }
+            if (!result.isNullOrBlank()) return result.trim()
+        }
+        return null
+    }
+
+    private fun callGeminiApi(apiKey: String, prompt: String): String? = runCatching {
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+        val body = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().apply {
+                    put("text", "Reply concisely in 1-2 short sentences suitable for voice readout in the user's language: $prompt")
+                }))
+            }))
+        }
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            connectTimeout = 10000
+            readTimeout = 15000
+            doOutput = true
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+        if (conn.responseCode !in 200..299) return null
+        val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+        val json = JSONObject(resp)
+        json.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?.optJSONObject(0)
+            ?.optString("text")
+    }.getOrNull()
+
+    private fun callOpenAiCompatible(endpoint: String, model: String, apiKey: String, prompt: String): String? = runCatching {
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Authorization", "Bearer $apiKey")
+            connectTimeout = 10000
+            readTimeout = 15000
+            doOutput = true
+        }
+        val body = JSONObject().apply {
+            put("model", model)
+            put("max_tokens", 120)
+            put("messages", JSONArray().apply {
+                put(JSONObject().put("role", "system").put("content", "Reply concisely in 1-2 short sentences suitable for voice readout."))
+                put(JSONObject().put("role", "user").put("content", prompt))
+            })
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+        if (conn.responseCode !in 200..299) return null
+        val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+        JSONObject(resp).optJSONArray("choices")
+            ?.optJSONObject(0)
+            ?.optJSONObject("message")
+            ?.optString("content")
+    }.getOrNull()
+
+    private fun callAnthropicApi(apiKey: String, prompt: String): String? = runCatching {
+        val conn = (URL("https://api.anthropic.com/v1/messages").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("x-api-key", apiKey)
+            setRequestProperty("anthropic-version", "2023-06-01")
+            connectTimeout = 10000
+            readTimeout = 15000
+            doOutput = true
+        }
+        val body = JSONObject().apply {
+            put("model", "claude-3-5-haiku-latest")
+            put("max_tokens", 120)
+            put("system", "Reply concisely in 1-2 short sentences suitable for voice readout.")
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body.toString()) }
+        if (conn.responseCode !in 200..299) return null
+        val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+        JSONObject(resp).optJSONArray("content")
+            ?.optJSONObject(0)
+            ?.optString("text")
+    }.getOrNull()
+
+    private fun speak(text: String, utteranceId: String = "island_reply") {
+        if (!ttsReady) return
+        applyVoicePreferences()
+        val params = Bundle()
+        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun dpF(v: Float): Float = v * resources.displayMetrics.density
+
+    private inner class DynamicIslandView(context: Context) : View(context) {
+        private var animWidth = dpF(138f)
+        private var animHeight = dpF(34f)
+        private var animRadius = dpF(17f)
+        private var wavePhase = 0f
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0A0A0D")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2A2D36")
+            style = Paint.Style.STROKE
+            strokeWidth = dpF(1.1f)
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#30D158")
+            style = Paint.Style.FILL
+        }
+        private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND
+            strokeWidth = dpF(2.6f)
+        }
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = dpF(13f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#A1A6B3")
+            textSize = dpF(11.5f)
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        }
+
+        private val rect = RectF()
+        private var sizeAnimator: ValueAnimator? = null
+        private val waveTick = object : Runnable {
+            override fun run() {
+                wavePhase += 0.22f
+                invalidate()
+                if (currentState != IslandState.IDLE) {
+                    postDelayed(this, 32L)
+                }
+            }
+        }
+
+        private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                when (currentState) {
+                    IslandState.IDLE -> startListening(isWakePass = false)
+                    IslandState.LISTENING -> {
+                        stopListening()
+                        transitionTo(IslandState.IDLE, "OneCore", "")
+                    }
+                    IslandState.SPEAKING -> {
+                        tts?.stop()
+                        if (e.x > animWidth * 0.72f) {
+                            openMainApp()
+                        }
+                        transitionTo(IslandState.IDLE, "OneCore", "")
+                    }
+                    IslandState.THINKING -> {
+                        transitionTo(IslandState.IDLE, "OneCore", "")
+                    }
+                    IslandState.MENU -> {
+                        val third = animWidth / 3f
+                        when {
+                            e.x < third -> startListening(isWakePass = false)
+                            e.x < third * 2f -> {
+                                openMainApp()
+                                transitionTo(IslandState.IDLE, "OneCore", "")
+                            }
+                            else -> DynamicIslandPrefs.stopService(this@DynamicIslandService)
+                        }
+                    }
+                }
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (currentState == IslandState.MENU) {
+                    transitionTo(IslandState.IDLE, "OneCore", "")
+                } else {
+                    transitionTo(IslandState.MENU, "Speak  ·  App  ·  Off", "")
+                }
+            }
+        })
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            setMeasuredDimension(animWidth.toInt().coerceAtLeast(1), animHeight.toInt().coerceAtLeast(1))
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            return gestureDetector.onTouchEvent(event) || super.onTouchEvent(event)
+        }
+
+        fun animateToState(state: IslandState) {
+            val (targetW, targetH, targetR) = when (state) {
+                IslandState.IDLE -> Triple(dpF(138f), dpF(34f), dpF(17f))
+                IslandState.LISTENING -> Triple(dpF(296f), dpF(58f), dpF(29f))
+                IslandState.THINKING -> Triple(dpF(280f), dpF(54f), dpF(27f))
+                IslandState.SPEAKING -> Triple(dpF(316f), dpF(84f), dpF(26f))
+                IslandState.MENU -> Triple(dpF(256f), dpF(48f), dpF(24f))
+            }
+            sizeAnimator?.cancel()
+            val startW = animWidth
+            val startH = animHeight
+            val startR = animRadius
+            sizeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 280L
+                interpolator = OvershootInterpolator(1.05f)
+                addUpdateListener { va ->
+                    val f = va.animatedFraction
+                    animWidth = startW + (targetW - startW) * f
+                    animHeight = startH + (targetH - startH) * f
+                    animRadius = startR + (targetR - startR) * f
+                    requestLayout()
+                    invalidate()
+                }
+                start()
+            }
+            removeCallbacks(waveTick)
+            if (state != IslandState.IDLE) {
+                post(waveTick)
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val pad = dpF(1.2f)
+            rect.set(pad, pad, width - pad, height - pad)
+            canvas.drawRoundRect(rect, animRadius, animRadius, bgPaint)
+
+            borderPaint.color = when (currentState) {
+                IslandState.LISTENING -> Color.parseColor("#0A84FF")
+                IslandState.THINKING -> Color.parseColor("#BF5AF2")
+                IslandState.SPEAKING -> Color.parseColor("#30D158")
+                else -> Color.parseColor("#2A2D36")
+            }
+            canvas.drawRoundRect(rect, animRadius, animRadius, borderPaint)
+
+            when (currentState) {
+                IslandState.IDLE -> {
+                    dotPaint.color = if (DynamicIslandPrefs.isHandsFreeWakeWord(this@DynamicIslandService)) {
+                        Color.parseColor("#30D158")
+                    } else {
+                        Color.parseColor("#0A84FF")
+                    }
+                    canvas.drawCircle(dpF(18f), height / 2f, dpF(4.2f), dotPaint)
+                    canvas.drawText("OneCore", dpF(30f), height / 2f + dpF(4.5f), titlePaint)
+                    drawMiniBars(canvas, width - dpF(32f), height / 2f, 3, 0.35f)
+                }
+                IslandState.LISTENING -> {
+                    drawWaveBars(canvas, dpF(26f), height / 2f, 5, currentRms.coerceAtLeast(0.25f))
+                    canvas.drawText(statusText, dpF(66f), dpF(24f), titlePaint)
+                    val trimmed = if (subText.length > 34) subText.take(34) + "..." else subText
+                    canvas.drawText(trimmed, dpF(66f), dpF(42f), subPaint)
+                }
+                IslandState.THINKING -> {
+                    drawWaveBars(canvas, dpF(26f), height / 2f, 4, 0.55f)
+                    canvas.drawText(statusText, dpF(62f), dpF(23f), titlePaint)
+                    val trimmed = if (subText.length > 32) subText.take(32) + "..." else subText
+                    canvas.drawText(trimmed, dpF(62f), dpF(40f), subPaint)
+                }
+                IslandState.SPEAKING -> {
+                    drawWaveBars(canvas, dpF(24f), dpF(28f), 4, 0.65f)
+                    canvas.drawText(statusText, dpF(58f), dpF(26f), titlePaint)
+                    val line1 = subText.take(38)
+                    val line2 = if (subText.length > 38) subText.drop(38).take(38) + (if (subText.length > 76) "..." else "") else "Tap to stop · Right to open"
+                    canvas.drawText(line1, dpF(20f), dpF(50f), subPaint)
+                    canvas.drawText(line2, dpF(20f), dpF(68f), subPaint)
+                }
+                IslandState.MENU -> {
+                    val w = width.toFloat()
+                    titlePaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText("Speak", w * 0.17f, height / 2f + dpF(4.5f), titlePaint)
+                    canvas.drawText("Open App", w * 0.50f, height / 2f + dpF(4.5f), titlePaint)
+                    canvas.drawText("Turn Off", w * 0.83f, height / 2f + dpF(4.5f), titlePaint)
+                    titlePaint.textAlign = Paint.Align.LEFT
+                }
+            }
+        }
+
+        private fun drawMiniBars(canvas: Canvas, startX: Float, centerY: Float, count: Int, amp: Float) {
+            wavePaint.shader = null
+            wavePaint.color = Color.parseColor("#64D2FF")
+            val spacing = dpF(5f)
+            for (i in 0 until count) {
+                val h = dpF(5f + (i % 2) * 4f * amp)
+                val x = startX + i * spacing
+                canvas.drawLine(x, centerY - h, x, centerY + h, wavePaint)
+            }
+        }
+
+        private fun drawWaveBars(canvas: Canvas, startX: Float, centerY: Float, count: Int, amp: Float) {
+            wavePaint.shader = LinearGradient(
+                startX, centerY - dpF(14f), startX + count * dpF(6f), centerY + dpF(14f),
+                Color.parseColor("#0A84FF"), Color.parseColor("#BF5AF2"), Shader.TileMode.CLAMP
+            )
+            val spacing = dpF(6f)
+            for (i in 0 until count) {
+                val dynamic = abs(sin((wavePhase + i * 0.85f).toDouble())).toFloat()
+                val halfH = dpF(4f + 12f * amp * dynamic)
+                val x = startX + i * spacing
+                canvas.drawLine(x, centerY - halfH, x, centerY + halfH, wavePaint)
+            }
+        }
+    }
+}
