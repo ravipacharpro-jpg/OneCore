@@ -18,7 +18,7 @@ data class AppReleaseInfo(
 )
 
 object OneCoreAppUpdater {
-    private const val RELEASES_API = "https://api.github.com/repos/ravipacharpro-jpg/OneCore/releases/latest"
+    private const val RELEASES_API = "https://api.github.com/repos/ravipacharpro-jpg/TunTun/releases/latest"
 
     suspend fun checkForUpdate(context: Context): AppReleaseInfo? = withContext(Dispatchers.IO) {
         runCatching {

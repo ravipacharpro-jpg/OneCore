@@ -371,7 +371,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             append("- GitHub Auth: ${if (githubConnected) "Connected (token available)" else "Not connected"}\n")
             append("- Token Request Protocol: If you need any missing API key or hosting token (e.g. Render, Vercel, Cloudflare, Telegram, Railway, etc.), include `[NEEDS_TOKEN: <provider> | <reason>]` in your reply and the app will immediately open a secure in-chat Token Input Sheet for the user.\n")
             if (githubConnected) {
-                append("- Issue Self-Reporting: If the user asks you to report a bug/issue, OR if you hit a genuine app/runtime/sandbox bug you cannot resolve yourself, tell the user briefly that you are reporting it, and include `[REPORT_GITHUB_ISSUE: <short title> | <technical details>]` in your reply — TunTun will automatically create the GitHub Issue on ravipacharpro-jpg/OneCore.\n")
+                append("- Issue Self-Reporting: If the user asks you to report a bug/issue, OR if you hit a genuine app/runtime/sandbox bug you cannot resolve yourself, tell the user briefly that you are reporting it, and include `[REPORT_GITHUB_ISSUE: <short title> | <technical details>]` in your reply — TunTun will automatically create the GitHub Issue on ravipacharpro-jpg/TunTun.\n")
             } else {
                 append("- Issue Reporting Requirement: GitHub is currently NOT connected. If the user asks you to report a bug or issue on GitHub, clearly tell the user to connect GitHub first (in Settings -> GitHub or Token Vault). Do NOT claim an issue was filed.\n")
             }
@@ -855,7 +855,7 @@ class OneCoreOrchestrator(
         }
 
         private fun postGitHubIssue(token: String, title: String, body: String): Pair<String?, String?> = try {
-            val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/OneCore/issues").openConnection() as HttpURLConnection).apply {
+            val conn = (URL("https://api.github.com/repos/ravipacharpro-jpg/TunTun/issues").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 5000
                 readTimeout = 10000
