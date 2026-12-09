@@ -1226,17 +1226,7 @@ fun OneCoreChatScreen(
                                 },
                             )
                         }
-                        if (displayedStreamText.isNotBlank()) {
-                            item(key = "streaming-bubble") {
-                                MessageBubble(
-                                    msg = ChatMessage(isUser = false, agent = activeAgent, text = displayedStreamText),
-                                    onCopy = {
-                                        clipboard.setText(AnnotatedString(streamingText.ifBlank { displayedStreamText }))
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                )
-                            }
-                        }
+                        val adTopicHint = messages.filter { it.isUser }.takeLast(3).joinToString(" ") { it.text }
                         if (imageGenProgress != null) {
                             item(key = "image-gen-card") {
                                 val (pct, statusText) = imageGenProgress!!
@@ -1248,7 +1238,7 @@ fun OneCoreChatScreen(
                                     NativeAdCard(
                                         adUnitId = admobNativeUnitId,
                                         promptKey = "$currentSessionId:${messages.size}",
-                                        topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
+                                        topicHint = adTopicHint,
                                     )
                                 }
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = false, isLive = true)
@@ -1259,7 +1249,7 @@ fun OneCoreChatScreen(
                                     NativeAdCard(
                                         adUnitId = admobNativeUnitId,
                                         promptKey = "$currentSessionId:${messages.size}",
-                                        topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
+                                        topicHint = adTopicHint,
                                     )
                                 }
                                 val lastUserPrompt = messages.lastOrNull { it.isUser }?.text.orEmpty().lowercase()
@@ -1329,6 +1319,17 @@ fun OneCoreChatScreen(
                                             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = shimmerAlpha)),
                                     )
                                 }
+                            }
+                        }
+                        if (displayedStreamText.isNotBlank()) {
+                            item(key = "streaming-bubble") {
+                                MessageBubble(
+                                    msg = ChatMessage(isUser = false, agent = activeAgent, text = displayedStreamText),
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(streamingText.ifBlank { displayedStreamText }))
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                )
                             }
                         }
                         if (queuedPrompts.isNotEmpty()) {

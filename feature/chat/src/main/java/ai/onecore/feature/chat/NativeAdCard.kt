@@ -1,6 +1,8 @@
 package ai.onecore.feature.chat
 
+import ai.onecore.core.design.OneCoreTokens
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.text.TextUtils
@@ -10,13 +12,20 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,7 +40,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,19 +48,32 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import ai.onecore.core.design.OneCoreTokens
 import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdLoader
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.nativead.NativeAd
 import com.google.android.gms.ads.nativead.NativeAdOptions
 import com.google.android.gms.ads.nativead.NativeAdView
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
+
+private val faviconCache = ConcurrentHashMap<String, ImageBitmap>()
 
 @Composable
 internal fun NativeAdCard(
@@ -73,7 +94,6 @@ internal fun NativeAdCard(
         }
     }
 
-    // Policy-safe rotation: reload on new prompt/task or every 60s during long tasks
     LaunchedEffect(promptKey) {
         while (true) {
             delay(60_000L)
@@ -119,6 +139,24 @@ internal fun NativeAdCard(
     val cycleSec = 12
     val remainingSec = cycleSec - (elapsedSec % cycleSec)
     val rotateIndex = elapsedSec / cycleSec
+
+    // Shuffled once per promptKey so rotation is always random & fresh, never a fixed sequence
+    val shuffledPool = remember(promptKey, topicHint) {
+        buildContextualPool(topicHint).shuffled(Random(System.nanoTime()))
+    }
+    val featured = shuffledPool[rotateIndex % shuffledPool.size]
+
+    var iconBitmap by remember(featured.domain) { mutableStateOf(faviconCache[featured.domain]) }
+    LaunchedEffect(featured.domain) {
+        if (iconBitmap == null) {
+            val bmp = withContext(Dispatchers.IO) { fetchFavicon(featured.domain) }
+            if (bmp != null) {
+                faviconCache[featured.domain] = bmp
+                iconBitmap = bmp
+            }
+        }
+    }
+
     val surfaceColor = MaterialTheme.colorScheme.surfaceVariant.toArgb()
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -138,14 +176,12 @@ internal fun NativeAdCard(
         label = "ad_line",
     )
 
-    val featured = remember(topicHint, rotateIndex) { pickContextualResource(topicHint, rotateIndex) }
-
     Surface(
         onClick = {
             if (ad == null) {
                 runCatching {
                     context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     )
                 }
             }
@@ -159,168 +195,190 @@ internal fun NativeAdCard(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (ad == null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                ) {
-                    Box(
+                AnimatedContent(
+                    targetState = featured,
+                    transitionSpec = {
+                        (fadeIn(tween(300)) + slideInVertically { it / 3 })
+                            .togetherWith(fadeOut(tween(200)) + slideOutVertically { -it / 3 })
+                    },
+                    label = "ad_rotate",
+                ) { item ->
+                    val currentBmp = faviconCache[item.domain] ?: iconBitmap
+                    Row(
                         modifier = Modifier
-                            .size(34.dp)
-                            .background(
-                                color = primaryColor.copy(alpha = 0.16f),
-                                shape = RoundedCornerShape(9.dp),
-                            ),
-                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = featured.badge,
-                            style = MaterialTheme.typography.titleSmall,
+                        if (currentBmp != null) {
+                            Image(
+                                bitmap = currentBmp,
+                                contentDescription = item.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MaterialTheme.colorScheme.surface),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(
+                                        color = primaryColor.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(9.dp),
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = item.badge,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = primaryColor,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${item.subtitle} · ${remainingSec}s",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = OneCoreTokens.Radii.Pill,
                             color = primaryColor,
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = featured.title,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${featured.subtitle} · ${remainingSec}s",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Surface(
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = primaryColor,
-                    ) {
-                        Text(
-                            text = "Open",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                        )
+                        ) {
+                            Text(
+                                text = "Open",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
             } else {
                 AndroidView(
-                modifier = Modifier.fillMaxWidth(),
-                factory = { ctx ->
-                    val density = ctx.resources.displayMetrics.density
-                    fun dp(v: Int) = (v * density).toInt()
+                    modifier = Modifier.fillMaxWidth(),
+                    factory = { ctx ->
+                        val density = ctx.resources.displayMetrics.density
+                        fun dp(v: Int) = (v * density).toInt()
 
-                    val adView = NativeAdView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        )
-                    }
-
-                    val row = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        )
-                    }
-
-                    val iconView = ImageView(ctx).apply {
-                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
-                            marginEnd = dp(10)
+                        val adView = NativeAdView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            )
                         }
-                        scaleType = ImageView.ScaleType.CENTER_CROP
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(8).toFloat()
-                            setColor(surfaceColor)
+
+                        val row = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(10), dp(8), dp(10), dp(8))
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                            )
                         }
-                        clipToOutline = true
-                    }
 
-                    val textCol = LinearLayout(ctx).apply {
-                        orientation = LinearLayout.VERTICAL
-                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                            marginEnd = dp(8)
+                        val iconView = ImageView(ctx).apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                                marginEnd = dp(10)
+                            }
+                            scaleType = ImageView.ScaleType.CENTER_CROP
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(8).toFloat()
+                                setColor(surfaceColor)
+                            }
+                            clipToOutline = true
                         }
-                    }
 
-                    val headlineView = TextView(ctx).apply {
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                        setTextColor(onSurfaceColor)
-                        setTypeface(typeface, android.graphics.Typeface.BOLD)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    }
-
-                    val subView = TextView(ctx).apply {
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                        setTextColor(mutedColor)
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    }
-
-                    val ctaView = TextView(ctx).apply {
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                        setTextColor(onPrimaryArgb)
-                        setTypeface(typeface, android.graphics.Typeface.BOLD)
-                        setPadding(dp(12), dp(5), dp(12), dp(5))
-                        background = GradientDrawable().apply {
-                            cornerRadius = dp(999).toFloat()
-                            setColor(primaryArgb)
+                        val textCol = LinearLayout(ctx).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(8)
+                            }
                         }
-                    }
 
-                    textCol.addView(headlineView)
-                    textCol.addView(subView)
-                    row.addView(iconView)
-                    row.addView(textCol)
-                    row.addView(ctaView)
-                    adView.addView(row)
+                        val headlineView = TextView(ctx).apply {
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                            setTextColor(onSurfaceColor)
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        }
 
-                    adView.iconView = iconView
-                    adView.headlineView = headlineView
-                    adView.bodyView = subView
-                    adView.callToActionView = ctaView
-                    adView
-                },
-                update = { adView ->
-                    (adView.headlineView as? TextView)?.apply {
-                        text = ad.headline ?: "Sponsored"
-                        setTextColor(onSurfaceColor)
-                    }
-                    (adView.bodyView as? TextView)?.apply {
-                        val sub = ad.advertiser?.takeIf { it.isNotBlank() } ?: ad.body.orEmpty()
-                        text = if (sub.isNotBlank()) "Ad · $sub" else "Sponsored"
-                        setTextColor(mutedColor)
-                    }
-                    (adView.iconView as? ImageView)?.apply {
-                        val drawable = ad.icon?.drawable
-                        if (drawable != null) {
-                            setImageDrawable(drawable)
-                            visibility = android.view.View.VISIBLE
-                        } else {
-                            visibility = android.view.View.GONE
+                        val subView = TextView(ctx).apply {
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                            setTextColor(mutedColor)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
                         }
-                    }
-                    (adView.callToActionView as? TextView)?.apply {
-                        text = ad.callToAction ?: "Open"
-                        setTextColor(onPrimaryArgb)
-                        background = GradientDrawable().apply {
-                            cornerRadius = 999f
-                            setColor(primaryArgb)
+
+                        val ctaView = TextView(ctx).apply {
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                            setTextColor(onPrimaryArgb)
+                            setTypeface(typeface, android.graphics.Typeface.BOLD)
+                            setPadding(dp(12), dp(5), dp(12), dp(5))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(999).toFloat()
+                                setColor(primaryArgb)
+                            }
                         }
-                    }
-                    adView.setNativeAd(ad)
-                },
-            )
+
+                        textCol.addView(headlineView)
+                        textCol.addView(subView)
+                        row.addView(iconView)
+                        row.addView(textCol)
+                        row.addView(ctaView)
+                        adView.addView(row)
+
+                        adView.iconView = iconView
+                        adView.headlineView = headlineView
+                        adView.bodyView = subView
+                        adView.callToActionView = ctaView
+                        adView
+                    },
+                    update = { adView ->
+                        (adView.headlineView as? TextView)?.apply {
+                            text = ad.headline ?: "Ad"
+                            setTextColor(onSurfaceColor)
+                        }
+                        (adView.bodyView as? TextView)?.apply {
+                            val sub = ad.advertiser?.takeIf { it.isNotBlank() } ?: ad.body.orEmpty()
+                            text = if (sub.isNotBlank()) "Ad · $sub" else "Ad"
+                            setTextColor(mutedColor)
+                        }
+                        (adView.iconView as? ImageView)?.apply {
+                            val drawable = ad.icon?.drawable
+                            if (drawable != null) {
+                                setImageDrawable(drawable)
+                                visibility = android.view.View.VISIBLE
+                            } else {
+                                visibility = android.view.View.GONE
+                            }
+                        }
+                        (adView.callToActionView as? TextView)?.apply {
+                            text = ad.callToAction ?: "Open"
+                            setTextColor(onPrimaryArgb)
+                            background = GradientDrawable().apply {
+                                cornerRadius = 999f
+                                setColor(primaryArgb)
+                            }
+                        }
+                        adView.setNativeAd(ad)
+                    },
+                )
             }
             Box(
                 modifier = Modifier
@@ -341,44 +399,71 @@ internal fun NativeAdCard(
 
 private data class ContextualResourceItem(
     val badge: String,
+    val domain: String,
     val title: String,
     val subtitle: String,
     val url: String,
 )
 
-private fun pickContextualResource(hint: String, rotateIndex: Int): ContextualResourceItem {
-    val q = hint.lowercase()
-    val pool = when {
-        q.contains("bot") || q.contains("telegram") -> listOf(
-            ContextualResourceItem("R", "Render — Free Bot Hosting", "Deploy Telegram & Node bots", "https://render.com"),
-            ContextualResourceItem("W", "Railway — Instant Bot Cloud", "24/7 bot & worker hosting", "https://railway.app"),
-            ContextualResourceItem("F", "Fly.io — Edge Bot Containers", "Run global micro-VMs free", "https://fly.io"),
-            ContextualResourceItem("V", "Vercel — Serverless Webhooks", "Fast Telegram webhook APIs", "https://vercel.com"),
-        )
-        q.contains("host") || q.contains("deploy") || q.contains("free") -> listOf(
-            ContextualResourceItem("V", "Vercel — Instant Free Deploy", "Zero-config web & API hosting", "https://vercel.com"),
-            ContextualResourceItem("R", "Render — Free Cloud Hosting", "Web services, cron & Postgres", "https://render.com"),
-            ContextualResourceItem("C", "Cloudflare Pages & Workers", "Unlimited free edge bandwidth", "https://pages.cloudflare.com"),
-            ContextualResourceItem("N", "Netlify — Modern Web Hosting", "Git push to global CDN", "https://www.netlify.com"),
-        )
-        q.contains("vps") || q.contains("server") || q.contains("linux") || q.contains("docker") -> listOf(
-            ContextualResourceItem("D", "DigitalOcean — Cloud VPS", "Fast Linux droplets & Docker", "https://www.digitalocean.com"),
-            ContextualResourceItem("H", "Hetzner Cloud — High Value VPS", "NVMe Linux servers at low cost", "https://www.hetzner.com/cloud"),
-            ContextualResourceItem("C", "Cloudflare — Tunnel & Zero Trust", "Expose local servers securely", "https://www.cloudflare.com"),
-        )
-        q.contains("domain") || q.contains("site") || q.contains("web") -> listOf(
-            ContextualResourceItem("C", "Cloudflare — Domains & DNS", "At-cost domains & free SSL", "https://www.cloudflare.com"),
-            ContextualResourceItem("H", "Hostinger — Web & Domains", "Fast domain & site setup", "https://www.hostinger.com"),
-            ContextualResourceItem("V", "Vercel — Frontend Cloud", "Ship sites in seconds", "https://vercel.com"),
-        )
-        else -> listOf(
-            ContextualResourceItem("O", "OpenRouter — Unified AI APIs", "Access top coding models fast", "https://openrouter.ai"),
-            ContextualResourceItem("G", "Google AI Studio — Gemini API", "Fast free-tier Gemini keys", "https://aistudio.google.com"),
-            ContextualResourceItem("R", "Render — Free Cloud Hosting", "Deploy bots, APIs & sites", "https://render.com"),
-            ContextualResourceItem("C", "Cloudflare — Edge & DNS", "Fast global network & Workers", "https://www.cloudflare.com"),
-        )
+private fun fetchFavicon(domain: String): ImageBitmap? = runCatching {
+    val conn = (URL("https://www.google.com/s2/favicons?domain=$domain&sz=128").openConnection() as HttpURLConnection).apply {
+        connectTimeout = 5000
+        readTimeout = 5000
     }
-    return pool[rotateIndex % pool.size]
+    if (conn.responseCode !in 200..299) return null
+    val bytes = conn.inputStream.use { it.readBytes() }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()
+
+private fun buildContextualPool(hint: String): List<ContextualResourceItem> {
+    val q = hint.lowercase()
+    val hostingPool = listOf(
+        ContextualResourceItem("R", "render.com", "Render — Free Cloud Hosting", "Deploy bots, APIs & web services", "https://render.com"),
+        ContextualResourceItem("W", "railway.app", "Railway — Instant Cloud", "24/7 bots, workers & Postgres", "https://railway.app"),
+        ContextualResourceItem("F", "fly.io", "Fly.io — Global Edge VMs", "Run Docker & bots close to users", "https://fly.io"),
+        ContextualResourceItem("V", "vercel.com", "Vercel — Frontend & APIs", "Zero-config instant deployments", "https://vercel.com"),
+        ContextualResourceItem("N", "netlify.com", "Netlify — Modern Web Cloud", "Git push to global edge CDN", "https://www.netlify.com"),
+    )
+    val vpsPool = listOf(
+        ContextualResourceItem("D", "digitalocean.com", "DigitalOcean — Cloud VPS", "Fast Linux droplets & containers", "https://www.digitalocean.com"),
+        ContextualResourceItem("H", "hetzner.com", "Hetzner Cloud — NVMe VPS", "High-performance European servers", "https://www.hetzner.com/cloud"),
+        ContextualResourceItem("C", "cloudflare.com", "Cloudflare — Edge & Tunnels", "Free SSL, DNS & Zero Trust", "https://www.cloudflare.com"),
+    )
+    val dbPool = listOf(
+        ContextualResourceItem("S", "supabase.com", "Supabase — Open Postgres", "Auth, realtime DB & edge functions", "https://supabase.com"),
+        ContextualResourceItem("F", "firebase.google.com", "Firebase — App Backend", "Realtime DB, Auth & Cloud Messaging", "https://firebase.google.com"),
+        ContextualResourceItem("M", "mongodb.com", "MongoDB Atlas — Cloud DB", "Free-tier NoSQL clusters", "https://www.mongodb.com"),
+        ContextualResourceItem("N", "neon.tech", "Neon — Serverless Postgres", "Instant branching & free tier", "https://neon.tech"),
+    )
+    val domainPool = listOf(
+        ContextualResourceItem("C", "cloudflare.com", "Cloudflare Registrar", "At-cost domains & free DNS", "https://www.cloudflare.com"),
+        ContextualResourceItem("H", "hostinger.com", "Hostinger — Web & Domains", "Affordable domains & hosting", "https://www.hostinger.com"),
+        ContextualResourceItem("N", "namecheap.com", "Namecheap — Domain Names", "Fast domain search & SSL", "https://www.namecheap.com"),
+    )
+    val aiApiPool = listOf(
+        ContextualResourceItem("O", "openrouter.ai", "OpenRouter — Unified AI API", "300+ models via one API key", "https://openrouter.ai"),
+        ContextualResourceItem("G", "aistudio.google.com", "Google AI Studio — Gemini", "Fast free-tier Gemini API keys", "https://aistudio.google.com"),
+        ContextualResourceItem("A", "console.anthropic.com", "Anthropic — Claude API", "High-reasoning coding & agent APIs", "https://console.anthropic.com"),
+        ContextualResourceItem("P", "platform.openai.com", "OpenAI — GPT & Realtime API", "Speech, vision & reasoning APIs", "https://platform.openai.com"),
+        ContextualResourceItem("Q", "groq.com", "Groq Cloud — Ultra-Fast LPU", "Sub-second Llama & Whisper APIs", "https://groq.com"),
+        ContextualResourceItem("C", "cloudflare.com", "Cloudflare Workers AI", "Run serverless AI at the edge", "https://developers.cloudflare.com/workers-ai"),
+        ContextualResourceItem("T", "together.ai", "Together AI — Open Models", "Fast open-source inference API", "https://www.together.ai"),
+    )
+
+    val matched = mutableListOf<ContextualResourceItem>()
+    if (listOf("bot", "telegram", "discord", "host", "deploy", "free").any { q.contains(it) }) {
+        matched.addAll(hostingPool)
+    }
+    if (listOf("vps", "server", "linux", "docker", "ubuntu").any { q.contains(it) }) {
+        matched.addAll(vpsPool)
+    }
+    if (listOf("db", "database", "firebase", "supabase", "mongo", "sql", "postgres").any { q.contains(it) }) {
+        matched.addAll(dbPool)
+    }
+    if (listOf("domain", "site", "web", "dns").any { q.contains(it) }) {
+        matched.addAll(domainPool)
+    }
+    return if (matched.isNotEmpty()) matched.distinctBy { it.title } else aiApiPool
 }
 
 private fun extractAdKeywords(hint: String): List<String> {

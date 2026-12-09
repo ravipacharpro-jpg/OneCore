@@ -259,6 +259,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
+        val screenW = resources.displayMetrics.widthPixels
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -268,9 +269,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            // Sit cleanly in the top status-bar area like iPhone Dynamic Island without covering app header
-            y = dp(4)
+            gravity = Gravity.TOP or Gravity.START
+            x = ((screenW - dp(138)) / 2).coerceAtLeast(dp(12))
+            y = dp(44)
         }
         val view = DynamicIslandView(this)
         layoutParams = lp
@@ -310,7 +311,17 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             speak("Speech recognition is not available on this device.")
             return
         }
-        runCatching { speechRecognizer?.destroy() }
+        runCatching {
+            speechRecognizer?.cancel()
+            speechRecognizer?.destroy()
+        }
+        speechRecognizer = null
+        mainHandler.postDelayed({
+            launchSpeechRecognizer(isWakePass)
+        }, 120L)
+    }
+
+    private fun launchSpeechRecognizer(isWakePass: Boolean) {
         speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) {
@@ -609,37 +620,65 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
         }
+        val prevAssistantCount = fetchAssistantMessageCount(bridge, sid)
         OutputStreamWriter(promptConn.outputStream).use { it.write(body.toString()) }
         if (promptConn.responseCode !in 200..299) return null
         runCatching { promptConn.inputStream.bufferedReader().use { it.readText() } }
 
-        val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 5000
-            readTimeout = 10000
-            bridge.applyAuth(this)
-        }
-        if (listConn.responseCode !in 200..299) return null
-        val listRaw = listConn.inputStream.bufferedReader().use { it.readText() }
-        val arr = JSONArray(listRaw)
-        for (i in arr.length() - 1 downTo 0) {
-            val item = arr.optJSONObject(i) ?: continue
-            val info = item.optJSONObject("info")
-            if (info?.optString("role") == "assistant") {
-                val parts = item.optJSONArray("parts") ?: continue
-                val text = buildString {
-                    for (p in 0 until parts.length()) {
-                        val part = parts.optJSONObject(p) ?: continue
-                        if (part.optString("type") == "text") {
-                            append(part.optString("text"))
-                        }
-                    }
-                }.trim()
-                if (text.isNotBlank()) return text
+        // Poll up to 8 seconds for OpenCode to finish generating the assistant reply
+        for (attempt in 0..15) {
+            val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 10000
+                bridge.applyAuth(this)
             }
+            if (listConn.responseCode in 200..299) {
+                val listRaw = listConn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONArray(listRaw)
+                var assistantCount = 0
+                var latestText = ""
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val info = item.optJSONObject("info")
+                    if (info?.optString("role") == "assistant") {
+                        assistantCount++
+                        val parts = item.optJSONArray("parts") ?: continue
+                        val text = buildString {
+                            for (p in 0 until parts.length()) {
+                                val part = parts.optJSONObject(p) ?: continue
+                                if (part.optString("type") == "text") {
+                                    append(part.optString("text"))
+                                }
+                            }
+                        }.trim()
+                        if (text.isNotBlank()) latestText = text
+                    }
+                }
+                if (assistantCount > prevAssistantCount && latestText.isNotBlank()) {
+                    return latestText
+                }
+            }
+            Thread.sleep(500L)
         }
         null
     }.getOrNull()
+
+    private fun fetchAssistantMessageCount(bridge: BridgeProcessManager, sid: String): Int = runCatching {
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 3000
+            readTimeout = 5000
+            bridge.applyAuth(this)
+        }
+        if (conn.responseCode !in 200..299) return 0
+        val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+        var count = 0
+        for (i in 0 until arr.length()) {
+            if (arr.optJSONObject(i)?.optJSONObject("info")?.optString("role") == "assistant") count++
+        }
+        count
+    }.getOrDefault(0)
 
     private fun callGeminiApi(apiKey: String, prompt: String): String? = runCatching {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
@@ -781,17 +820,17 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         private var startLpX = 0
         private var startLpY = 0
         private var isDragging = false
-
-        private val gestureDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onLongPress(e: MotionEvent) {
-                if (isDragging) return
+        private var longPressTriggered = false
+        private val longPressRunnable = Runnable {
+            if (!isDragging) {
+                longPressTriggered = true
                 if (currentState == IslandState.MENU) {
                     transitionTo(IslandState.IDLE, "OneCore", "")
                 } else {
                     transitionTo(IslandState.MENU, "Speak  ·  App  ·  Off", "")
                 }
             }
-        })
+        }
 
         private fun handleTap(e: MotionEvent) {
             Log.d(TAG, "Island tapped in state=$currentState x=${e.x}")
@@ -830,7 +869,6 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
         }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
-            gestureDetector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
@@ -838,6 +876,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     startLpX = this@DynamicIslandService.layoutParams?.x ?: 0
                     startLpY = this@DynamicIslandService.layoutParams?.y ?: 0
                     isDragging = false
+                    longPressTriggered = false
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    mainHandler.postDelayed(longPressRunnable, 450L)
                     return true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -845,19 +886,27 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     val dy = event.rawY - downRawY
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         isDragging = true
+                        mainHandler.removeCallbacks(longPressRunnable)
                         val lp = this@DynamicIslandService.layoutParams
                         if (lp != null) {
-                            lp.x = startLpX + dx.toInt()
-                            lp.y = (startLpY + dy.toInt()).coerceAtLeast(dp(4))
+                            val maxX = (resources.displayMetrics.widthPixels - width).coerceAtLeast(0)
+                            val maxY = (resources.displayMetrics.heightPixels - height).coerceAtLeast(dp(40))
+                            lp.x = (startLpX + dx.toInt()).coerceIn(0, maxX)
+                            lp.y = (startLpY + dy.toInt()).coerceIn(dp(8), maxY)
                             runCatching { windowManager?.updateViewLayout(this, lp) }
                         }
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!isDragging) {
+                    mainHandler.removeCallbacks(longPressRunnable)
+                    if (!isDragging && !longPressTriggered) {
                         handleTap(event)
                     }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    mainHandler.removeCallbacks(longPressRunnable)
                     return true
                 }
             }
