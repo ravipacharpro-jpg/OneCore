@@ -609,12 +609,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             tokenProvider = { provider -> vault.getToken(provider) },
         ).collect { ev ->
             when (ev) {
-                is OrchestratorEvent.SessionCreated -> voiceSessionId = ev.sessionId
+                is OrchestratorEvent.SessionStarted -> voiceSessionId = ev.sessionId
                 is OrchestratorEvent.Completed -> {
                     finalReply = ev.finalMessage.text.trim().ifBlank { null }
-                }
-                is OrchestratorEvent.Error -> {
-                    Log.w(TAG, "OpenCodeAdapter voice error: ${ev.message}")
                 }
                 else -> Unit
             }
