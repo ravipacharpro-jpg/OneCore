@@ -35,9 +35,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -311,50 +311,54 @@ internal fun CloudAgentWebDialog(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // TunTun-themed top bar with multi-account switcher
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            // Seamless native TunTun header (no clunky browser border/pills)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = kind.displayName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = if (activeAccount.isNotBlank()) activeAccount else "Cloud UI · TunTun Theme",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowBackIosNew,
+                            contentDescription = "Back",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onBackground,
                         )
                     }
+                    Text(
+                        text = kind.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showToolsBar = !showToolsBar }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = "Device Tools",
+                            modifier = Modifier.size(18.dp),
+                            tint = if (showToolsBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Box {
-                        Surface(
-                            onClick = { showAccountMenu = true },
-                            shape = OneCoreTokens.Radii.Pill,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.Rounded.SwapHoriz, contentDescription = "Accounts", modifier = Modifier.size(16.dp))
-                                Text("Accounts", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
-                            }
+                        IconButton(onClick = { showAccountMenu = true }, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountCircle,
+                                contentDescription = "Accounts",
+                                modifier = Modifier.size(19.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
 
                         DropdownMenu(
@@ -392,25 +396,13 @@ internal fun CloudAgentWebDialog(
                             )
                         }
                     }
-
-                    IconButton(onClick = { webViewRef?.reload() }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Reload", modifier = Modifier.size(18.dp))
-                    }
-                    Surface(
-                        onClick = { showToolsBar = !showToolsBar },
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = if (showToolsBar) MaterialTheme.colorScheme.primary.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, if (showToolsBar) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Text(
-                            text = "Tools",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    IconButton(onClick = { webViewRef?.reload() }, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "Reload",
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Rounded.Close, contentDescription = "Close", modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -430,6 +422,7 @@ internal fun CloudAgentWebDialog(
                     .weight(1f),
                 factory = { ctx ->
                     WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.parseColor("#0F1419"))
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -551,22 +544,6 @@ internal fun CloudAgentWebDialog(
                             )
                         }
                     }
-                }
-            }
-
-            // TunTun Start.io Ad docked cleanly inside Cloud UI (same as Chat)
-            if (adUnitId.isNotBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    NativeAdCard(
-                        adUnitId = adUnitId,
-                        promptKey = "cloud_${kind.name}_$activeAccount",
-                        topicHint = kind.displayName,
-                    )
                 }
             }
         }
