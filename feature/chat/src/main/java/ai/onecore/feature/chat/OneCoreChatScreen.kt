@@ -1168,15 +1168,15 @@ fun OneCoreChatScreen(
                         LocalDensity provides Density(baseDensity.density, baseDensity.fontScale * chatFontScale)
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
+                        val recentUserIndices = remember(messages.size) {
+                            messages.indices.filter { messages[it].isUser }.takeLast(3).toSet()
+                        }
                         LazyColumn(
                             state = listState,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                        val recentUserIndices = remember(messages.size) {
-                            messages.indices.filter { messages[it].isUser }.takeLast(3).toSet()
-                        }
                         items(messages.size, key = { messages[it].id }) { idx ->
                             val msg = messages[idx]
                             MessageBubble(
