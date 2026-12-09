@@ -796,9 +796,9 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
     private fun dpF(v: Float): Float = v * resources.displayMetrics.density
 
     private inner class DynamicIslandView(context: Context) : View(context) {
-        private var animWidth = dpF(104f)
-        private var animHeight = dpF(34f)
-        private var animRadius = dpF(17f)
+        private var animWidth = dpF(62f)
+        private var animHeight = dpF(46f)
+        private var animRadius = dpF(23f)
         private var wavePhase = 0f
 
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -985,7 +985,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
         fun animateToState(state: IslandState) {
             val (targetW, targetH, targetR) = when (state) {
-                IslandState.IDLE -> Triple(dpF(104f), dpF(34f), dpF(17f))
+                IslandState.IDLE -> Triple(dpF(62f), dpF(46f), dpF(23f))
                 IslandState.LISTENING -> Triple(dpF(148f), dpF(38f), dpF(19f))
                 IslandState.THINKING -> Triple(dpF(132f), dpF(38f), dpF(19f))
                 IslandState.SPEAKING -> Triple(dpF(156f), dpF(38f), dpF(19f))
@@ -1012,17 +1012,19 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val pad = dpF(1.2f)
-            rect.set(pad, pad, width - pad, height - pad)
-            canvas.drawRoundRect(rect, animRadius, animRadius, bgPaint)
+            if (currentState != IslandState.IDLE) {
+                val pad = dpF(1.2f)
+                rect.set(pad, pad, width - pad, height - pad)
+                canvas.drawRoundRect(rect, animRadius, animRadius, bgPaint)
 
-            borderPaint.color = when (currentState) {
-                IslandState.LISTENING -> Color.parseColor("#0A84FF")
-                IslandState.THINKING -> Color.parseColor("#BF5AF2")
-                IslandState.SPEAKING -> Color.parseColor("#30D158")
-                else -> Color.parseColor("#2A2D36")
+                borderPaint.color = when (currentState) {
+                    IslandState.LISTENING -> Color.parseColor("#0A84FF")
+                    IslandState.THINKING -> Color.parseColor("#BF5AF2")
+                    IslandState.SPEAKING -> Color.parseColor("#30D158")
+                    else -> Color.parseColor("#2A2D36")
+                }
+                canvas.drawRoundRect(rect, animRadius, animRadius, borderPaint)
             }
-            canvas.drawRoundRect(rect, animRadius, animRadius, borderPaint)
 
             when (currentState) {
                 IslandState.IDLE -> {
@@ -1066,9 +1068,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             lookY: Float,
             color: Int,
         ) {
-            val headW = dpF(32f)
-            val headH = dpF(22f)
-            val headR = dpF(10.5f)
+            val isIdle = currentState == IslandState.IDLE
+            val headW = if (isIdle) dpF(44f) else dpF(32f)
+            val headH = if (isIdle) dpF(31f) else dpF(22f)
+            val headR = if (isIdle) dpF(14.5f) else dpF(10.5f)
 
             // Trailing ghost wave echoes of the TunTun character behind movement
             val trailList = ghostTrail.toList()
@@ -1104,11 +1107,19 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             )
             canvas.drawRoundRect(eyeRect, headR, headR, eyePaint)
 
+            // Crisp dark outline so standalone character pops over light screens too
+            if (currentState == IslandState.IDLE) {
+                borderPaint.color = Color.parseColor("#161B22")
+                borderPaint.strokeWidth = dpF(1.5f)
+                canvas.drawRoundRect(eyeRect, headR, headR, borderPaint)
+                borderPaint.strokeWidth = dpF(1.1f)
+            }
+
             // Expressive dark eyes inside TunTun head
-            val eyeW = dpF(4.4f)
-            val eyeH = dpF(6.0f) * openRatio.coerceIn(0.16f, 1.0f)
-            val gap = dpF(4.2f)
-            val r = dpF(2.2f)
+            val eyeW = if (isIdle) dpF(5.8f) else dpF(4.4f)
+            val eyeH = (if (isIdle) dpF(7.8f) else dpF(6.0f)) * openRatio.coerceIn(0.16f, 1.0f)
+            val gap = if (isIdle) dpF(5.6f) else dpF(4.2f)
+            val r = eyeW / 2f
             val eyeY = centerY + dpF(0.6f) + lookY
             val eyeX = centerX + lookX
 
