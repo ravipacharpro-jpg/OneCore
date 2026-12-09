@@ -131,6 +131,7 @@ class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdap
             val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/status").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 8000
+                b.applyAuth(this)
             }
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -157,6 +158,7 @@ class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdap
                     connectTimeout = 5000
                     readTimeout = 15000
                     doOutput = true
+                    b.applyAuth(this)
                 }
                 conn.outputStream.use { it.write("{}".toByteArray()) }
                 conn.inputStream.bufferedReader().use { it.readText() }
@@ -175,6 +177,7 @@ class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdap
                     readTimeout = timeoutMs + 5000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
+                    b.applyAuth(this)
                 }
                 val payload = JSONObject()
                     .put("method", method)
@@ -249,6 +252,7 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
             val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 8000
+                b.applyAuth(this)
             }
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -271,6 +275,7 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
             val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/accounts").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 8000
+                b.applyAuth(this)
             }
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()
@@ -300,6 +305,7 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
             val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/hub/diag").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 10000
+                b.applyAuth(this)
             }
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()

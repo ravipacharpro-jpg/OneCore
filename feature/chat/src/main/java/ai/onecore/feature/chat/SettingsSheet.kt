@@ -1177,6 +1177,26 @@ private fun WirelessAdbSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val bridgeAuth = remember(context) { BridgeProcessManager(context) }
+
+    fun readBridgeBody(conn: HttpURLConnection): String {
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        return stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+    }
+
+    fun formatBridgeStatus(raw: String, fallback: String): String {
+        if (raw.isBlank()) return fallback
+        return runCatching {
+            val obj = JSONObject(raw)
+            val err = obj.optString("error").takeIf { it.isNotBlank() }
+            val msg = obj.optString("message").takeIf { it.isNotBlank() }
+            when {
+                msg != null -> msg
+                err != null -> err
+                else -> raw.take(140)
+            }
+        }.getOrElse { raw.take(140) }
+    }
     var pairCode by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     val adbInstalled = adbInfo?.state is ModuleInstallState.Installed
@@ -1608,6 +1628,26 @@ private fun AiAgentsSection(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val bridgeAuth = remember(context) { BridgeProcessManager(context) }
+
+    fun readBridgeBody(conn: HttpURLConnection): String {
+        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
+        return stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+    }
+
+    fun formatBridgeStatus(raw: String, fallback: String): String {
+        if (raw.isBlank()) return fallback
+        return runCatching {
+            val obj = JSONObject(raw)
+            val err = obj.optString("error").takeIf { it.isNotBlank() }
+            val msg = obj.optString("message").takeIf { it.isNotBlank() }
+            when {
+                msg != null -> msg
+                err != null -> err
+                else -> raw.take(140)
+            }
+        }.getOrElse { raw.take(140) }
+    }
 
     var loading by remember { mutableStateOf(true) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
@@ -1629,8 +1669,9 @@ private fun AiAgentsSection(
                 val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/status").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 5000
+                    bridgeAuth.applyAuth(this)
                 }
-                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val json = JSONObject(readBridgeBody(conn))
                 codexInstalled = json.optBoolean("installed", false)
                 codexRunning = json.optBoolean("running", false)
             }
@@ -1638,8 +1679,9 @@ private fun AiAgentsSection(
                 val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/cli").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 5000
+                    bridgeAuth.applyAuth(this)
                 }
-                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val json = JSONObject(readBridgeBody(conn))
                 agyInstalled = json.optBoolean("installed", false)
                 agyVersion = json.optString("version", "")
             }
@@ -1647,8 +1689,9 @@ private fun AiAgentsSection(
                 val conn = (URL("${BridgeProcessManager.BASE_URL}/api/agy/accounts").openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 5000
+                    bridgeAuth.applyAuth(this)
                 }
-                val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                val json = JSONObject(readBridgeBody(conn))
                 agyEmail = json.optString("activeEmail", "")
             }
         }
@@ -1743,12 +1786,16 @@ private fun AiAgentsSection(
                                 requestMethod = "POST"
                                 connectTimeout = 5000
                                 readTimeout = 15000
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/json")
+                                bridgeAuth.applyAuth(this)
                             }
-                            conn.inputStream.bufferedReader().use { it.readText() }
+                            conn.outputStream.use { it.write("{}".toByteArray()) }
+                            formatBridgeStatus(readBridgeBody(conn), "Codex install started")
                         }.getOrElse { it.message ?: "Install request failed" }
                     }
                     codexInstalling = false
-                    actionStatus = msg.take(140)
+                    actionStatus = msg
                     refreshStatus()
                 }
             } else {
@@ -1788,12 +1835,16 @@ private fun AiAgentsSection(
                                 requestMethod = "POST"
                                 connectTimeout = 5000
                                 readTimeout = 15000
+                                doOutput = true
+                                setRequestProperty("Content-Type", "application/json")
+                                bridgeAuth.applyAuth(this)
                             }
-                            conn.inputStream.bufferedReader().use { it.readText() }
+                            conn.outputStream.use { it.write("{}".toByteArray()) }
+                            formatBridgeStatus(readBridgeBody(conn), "Antigravity CLI install started")
                         }.getOrElse { it.message ?: "Install request failed" }
                     }
                     agyInstalling = false
-                    actionStatus = msg.take(140)
+                    actionStatus = msg
                     refreshStatus()
                 }
             } else {
@@ -1811,16 +1862,21 @@ private fun AiAgentsSection(
                             requestMethod = "POST"
                             connectTimeout = 5000
                             readTimeout = 8000
+                            doOutput = true
+                            setRequestProperty("Content-Type", "application/json")
+                            bridgeAuth.applyAuth(this)
                         }
-                        startConn.inputStream.bufferedReader().use { it.readText() }
+                        startConn.outputStream.use { it.write("{}".toByteArray()) }
+                        readBridgeBody(startConn)
                         var foundUrl = ""
                         repeat(10) {
                             delay(500)
                             val urlConn = (URL("${BridgeProcessManager.BASE_URL}/api/auth/login-url").openConnection() as HttpURLConnection).apply {
                                 connectTimeout = 4000
                                 readTimeout = 5000
+                                bridgeAuth.applyAuth(this)
                             }
-                            val res = JSONObject(urlConn.inputStream.bufferedReader().use { it.readText() })
+                            val res = JSONObject(readBridgeBody(urlConn))
                             val u = res.optString("loginUrl", "")
                             if (u.isNotBlank()) {
                                 foundUrl = u
