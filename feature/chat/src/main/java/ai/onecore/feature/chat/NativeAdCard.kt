@@ -30,6 +30,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -193,7 +194,15 @@ internal fun NativeAdCard(
             .fillMaxWidth()
             .padding(vertical = 2.dp),
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+            // Smooth full-card expiry sweep fill across the entire card
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(progress.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(primaryColor.copy(alpha = 0.09f)),
+            )
+            Column(modifier = Modifier.fillMaxWidth()) {
             if (ad == null) {
                 AnimatedContent(
                     targetState = featured,
@@ -380,18 +389,6 @@ internal fun NativeAdCard(
                     },
                 )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress.coerceIn(0f, 1f))
-                        .fillMaxHeight()
-                        .background(primaryColor),
-                )
             }
         }
     }
@@ -451,6 +448,9 @@ private fun buildContextualPool(hint: String): List<ContextualResourceItem> {
     )
 
     val matched = mutableListOf<ContextualResourceItem>()
+    if (q == "free_tokens_limit") {
+        return aiApiPool
+    }
     if (listOf("bot", "telegram", "discord", "host", "deploy", "free").any { q.contains(it) }) {
         matched.addAll(hostingPool)
     }

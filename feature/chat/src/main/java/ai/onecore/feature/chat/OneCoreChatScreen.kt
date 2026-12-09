@@ -1174,6 +1174,9 @@ fun OneCoreChatScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                             modifier = Modifier.fillMaxSize(),
                         ) {
+                        val recentUserIndices = remember(messages.size) {
+                            messages.indices.filter { messages[it].isUser }.takeLast(3).toSet()
+                        }
                         items(messages.size, key = { messages[it].id }) { idx ->
                             val msg = messages[idx]
                             MessageBubble(
@@ -1225,8 +1228,16 @@ fun OneCoreChatScreen(
                                     null
                                 },
                             )
+                            if (msg.isUser && idx in recentUserIndices && admobNativeUnitId.isNotBlank()) {
+                                val nextMsgText = messages.getOrNull(idx + 1)?.text.orEmpty().lowercase()
+                                val isQuotaMsg = listOf("token", "limit", "quota", "429", "credit", "exhausted", "rate limit").any { nextMsgText.contains(it) }
+                                NativeAdCard(
+                                    adUnitId = admobNativeUnitId,
+                                    promptKey = "$currentSessionId:${msg.id}",
+                                    topicHint = if (isQuotaMsg) "free_tokens_limit" else msg.text,
+                                )
+                            }
                         }
-                        val adTopicHint = messages.filter { it.isUser }.takeLast(3).joinToString(" ") { it.text }
                         if (imageGenProgress != null) {
                             item(key = "image-gen-card") {
                                 val (pct, statusText) = imageGenProgress!!
@@ -1234,24 +1245,10 @@ fun OneCoreChatScreen(
                             }
                         } else if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
-                                if (isRunning && admobNativeUnitId.isNotBlank()) {
-                                    NativeAdCard(
-                                        adUnitId = admobNativeUnitId,
-                                        promptKey = "$currentSessionId:${messages.size}",
-                                        topicHint = adTopicHint,
-                                    )
-                                }
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = false, isLive = true)
                             }
                         } else if (isRunning && displayedStreamText.isBlank()) {
                             item(key = "typing-pill") {
-                                if (admobNativeUnitId.isNotBlank()) {
-                                    NativeAdCard(
-                                        adUnitId = admobNativeUnitId,
-                                        promptKey = "$currentSessionId:${messages.size}",
-                                        topicHint = adTopicHint,
-                                    )
-                                }
                                 val lastUserPrompt = messages.lastOrNull { it.isUser }?.text.orEmpty().lowercase()
                                 val ackText = when {
                                     messages.lastOrNull { it.isUser }?.imagePath != null ||
