@@ -769,8 +769,8 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
-                    startLpX = layoutParams?.x ?: 0
-                    startLpY = layoutParams?.y ?: 0
+                    startLpX = this@DynamicIslandService.layoutParams?.x ?: 0
+                    startLpY = this@DynamicIslandService.layoutParams?.y ?: 0
                     isDragging = false
                     return true
                 }
@@ -779,7 +779,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
                     val dy = event.rawY - downRawY
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         isDragging = true
-                        val lp = layoutParams
+                        val lp = this@DynamicIslandService.layoutParams
                         if (lp != null) {
                             lp.x = startLpX + dx.toInt()
                             lp.y = (startLpY + dy.toInt()).coerceAtLeast(dp(4))
