@@ -180,8 +180,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     put("CURL_CA_BUNDLE", certPath)
                     put("NODE_EXTRA_CA_CERTS", certPath)
                     put("PATH", "${bridge.homeDir.absolutePath}/.npm-global/bin:${bridge.prefixDir.absolutePath}/bin:/system/bin")
-                    put("BROWSER", "echo")
-                    put("NO_BROWSER", "false")
+                    put("NO_BROWSER", "true")
                 }
             }
             val proc = pb.start()
@@ -222,7 +221,9 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                 syncActiveProfile()
                 finalEmail
             } else {
-                error("Google login timed out or failed.\n${logTail.toString().takeLast(300)}")
+                val fullLog = logTail.toString().trim()
+                android.util.Log.e("OneCoreGoogleCli", fullLog)
+                error("Google login timed out or failed.\n${fullLog.take(450)}")
             }
         }
     }
