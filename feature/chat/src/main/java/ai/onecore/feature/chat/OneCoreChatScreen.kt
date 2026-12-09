@@ -1248,10 +1248,18 @@ fun OneCoreChatScreen(
                     .padding(padding),
             ) {
                 if (messages.isEmpty()) {
-                    val coreReady = moduleInfos.any { it.module == ManagedModuleId.OPENCODE && it.state is ModuleInstallState.Installed }
+                    val linuxState = moduleInfos.firstOrNull { it.module == ManagedModuleId.LINUX_ENV }?.state
+                        ?: ModuleInstallState.NotInstalled
+                    val openCodeState = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state
+                        ?: ModuleInstallState.NotInstalled
+                    val coreReady = openCodeState is ModuleInstallState.Installed
                     EmptyWorkspaceState(
                         activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
                         showSetupBanner = !coreReady,
+                        linuxState = linuxState,
+                        openCodeState = openCodeState,
+                        onInstallLinux = { moduleManager.installOrUpdate(ManagedModuleId.LINUX_ENV) },
+                        onInstallOpenCode = { moduleManager.installOrUpdate(ManagedModuleId.OPENCODE) },
                         onOpenSetup = { showSetupSheet = true },
                         onAttachMedia = {
                             galleryPickerLauncher.launch(
@@ -2601,6 +2609,10 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 private fun EmptyWorkspaceState(
     activeAgentName: String = AgentKind.OPENCODE.displayName,
     showSetupBanner: Boolean,
+    linuxState: ModuleInstallState,
+    openCodeState: ModuleInstallState,
+    onInstallLinux: () -> Unit,
+    onInstallOpenCode: () -> Unit,
     onOpenSetup: () -> Unit,
     onAttachMedia: () -> Unit,
     onQuickPrompt: (String) -> Unit,
@@ -2685,27 +2697,74 @@ private fun EmptyWorkspaceState(
 
         if (showSetupBanner) {
             Spacer(modifier = Modifier.height(16.dp))
+            val linuxReady = linuxState is ModuleInstallState.Installed
+            val activeState = if (!linuxReady) linuxState else openCodeState
+            val isInstalling = activeState is ModuleInstallState.Installing
+            val isFailed = activeState is ModuleInstallState.Failed
+            val stepTitle = when {
+                !linuxReady && isInstalling -> "Installing Linux Environment..."
+                !linuxReady && isFailed -> "Retry Linux Environment"
+                !linuxReady -> "1. Install Linux Environment"
+                isInstalling -> "Installing OpenCode..."
+                isFailed -> "Retry OpenCode Install"
+                else -> "2. Install OpenCode"
+            }
+            val stepSubtitle = when {
+                !linuxReady && activeState is ModuleInstallState.Installing -> "${activeState.progressPct}% · ${activeState.detail}"
+                !linuxReady && activeState is ModuleInstallState.Failed -> activeState.reason
+                !linuxReady -> "Required isolated sandbox runtime (~first-time setup)"
+                activeState is ModuleInstallState.Installing -> "${activeState.progressPct}% · ${activeState.detail}"
+                activeState is ModuleInstallState.Failed -> activeState.reason
+                else -> "Linux is ready — tap to install OpenCode AI engine"
+            }
             Surface(
-                onClick = onOpenSetup,
+                onClick = {
+                    if (!isInstalling) {
+                        if (!linuxReady) onInstallLinux() else onInstallOpenCode()
+                    }
+                },
                 shape = OneCoreTokens.Radii.Card,
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.50f)),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Complete Workspace Setup", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "Grant permissions & install Linux + OpenCode",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(stepTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                            Text(
+                                text = stepSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isFailed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Surface(
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.primary,
+                        ) {
+                            Text(
+                                text = if (isInstalling) "Installing" else "Install",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                    if (activeState is ModuleInstallState.Installing) {
+                        LinearProgressIndicator(
+                            progress = { (activeState.progressPct / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(OneCoreTokens.Radii.Pill),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surface,
                         )
                     }
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                 }
             }
         }
