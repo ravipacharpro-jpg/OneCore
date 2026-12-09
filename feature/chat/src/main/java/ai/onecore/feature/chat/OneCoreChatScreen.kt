@@ -235,6 +235,7 @@ fun OneCoreChatScreen(
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val resolvedHistoryRepo = historyRepo ?: remember(context) { ChatHistoryRepository(context.applicationContext) }
@@ -422,7 +423,6 @@ fun OneCoreChatScreen(
     }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalClipboardManager.current
 
