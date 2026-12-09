@@ -26,9 +26,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -99,7 +102,9 @@ internal fun NativeAdCard(
                     },
                 )
                 .build()
-            loader.loadAd(AdRequest.Builder().build())
+            val reqBuilder = AdRequest.Builder()
+            extractAdKeywords(topicHint).forEach { kw -> reqBuilder.addKeyword(kw) }
+            loader.loadAd(reqBuilder.build())
         }
     }
 
@@ -111,7 +116,9 @@ internal fun NativeAdCard(
     }
 
     val ad = loadedAd
-    val timerLabel = String.format("%d:%02d", elapsedSec / 60, elapsedSec % 60)
+    val cycleSec = 12
+    val remainingSec = cycleSec - (elapsedSec % cycleSec)
+    val rotateIndex = elapsedSec / cycleSec
     val surfaceColor = MaterialTheme.colorScheme.surfaceVariant.toArgb()
     val borderColor = MaterialTheme.colorScheme.outlineVariant
     val onSurfaceColor = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -125,23 +132,33 @@ internal fun NativeAdCard(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 15_000, easing = LinearEasing),
+            animation = tween(durationMillis = 12_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "ad_line",
     )
 
+    val featured = remember(topicHint, rotateIndex) { pickContextualResource(topicHint, rotateIndex) }
+
     Surface(
+        onClick = {
+            if (ad == null) {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            }
+        },
         shape = OneCoreTokens.Radii.Card,
         color = MaterialTheme.colorScheme.surfaceVariant,
         border = BorderStroke(1.dp, borderColor),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(vertical = 2.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             if (ad == null) {
-                val featured = remember(topicHint, promptKey) { pickSingleContextualResource(topicHint) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -151,11 +168,10 @@ internal fun NativeAdCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .height(36.dp)
-                            .androidx.compose.foundation.layout.width(36.dp)
+                            .size(34.dp)
                             .background(
                                 color = primaryColor.copy(alpha = 0.16f),
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(9.dp),
                             ),
                         contentAlignment = androidx.compose.ui.Alignment.Center,
                     ) {
@@ -171,32 +187,25 @@ internal fun NativeAdCard(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Sponsored · ${featured.subtitle} · $timerLabel",
+                            text = "${featured.subtitle} · ${remainingSec}s",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Surface(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
                         shape = OneCoreTokens.Radii.Pill,
                         color = primaryColor,
                     ) {
                         Text(
-                            text = "Visit",
+                            text = "Open",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                         )
                     }
                 }
@@ -337,38 +346,47 @@ private data class ContextualResourceItem(
     val url: String,
 )
 
-private fun pickSingleContextualResource(hint: String): ContextualResourceItem {
+private fun pickContextualResource(hint: String, rotateIndex: Int): ContextualResourceItem {
     val q = hint.lowercase()
-    return when {
-        q.contains("bot") || q.contains("telegram") -> ContextualResourceItem(
-            badge = "R",
-            title = "Render — Free Bot Hosting",
-            subtitle = "Deploy Telegram & Node bots",
-            url = "https://render.com",
+    val pool = when {
+        q.contains("bot") || q.contains("telegram") -> listOf(
+            ContextualResourceItem("R", "Render — Free Bot Hosting", "Deploy Telegram & Node bots", "https://render.com"),
+            ContextualResourceItem("W", "Railway — Instant Bot Cloud", "24/7 bot & worker hosting", "https://railway.app"),
+            ContextualResourceItem("F", "Fly.io — Edge Bot Containers", "Run global micro-VMs free", "https://fly.io"),
+            ContextualResourceItem("V", "Vercel — Serverless Webhooks", "Fast Telegram webhook APIs", "https://vercel.com"),
         )
-        q.contains("host") || q.contains("deploy") || q.contains("free") -> ContextualResourceItem(
-            badge = "V",
-            title = "Vercel — Instant Free Deploy",
-            subtitle = "Zero-config web & API hosting",
-            url = "https://vercel.com",
+        q.contains("host") || q.contains("deploy") || q.contains("free") -> listOf(
+            ContextualResourceItem("V", "Vercel — Instant Free Deploy", "Zero-config web & API hosting", "https://vercel.com"),
+            ContextualResourceItem("R", "Render — Free Cloud Hosting", "Web services, cron & Postgres", "https://render.com"),
+            ContextualResourceItem("C", "Cloudflare Pages & Workers", "Unlimited free edge bandwidth", "https://pages.cloudflare.com"),
+            ContextualResourceItem("N", "Netlify — Modern Web Hosting", "Git push to global CDN", "https://www.netlify.com"),
         )
-        q.contains("vps") || q.contains("server") || q.contains("linux") || q.contains("docker") -> ContextualResourceItem(
-            badge = "D",
-            title = "DigitalOcean — Cloud VPS",
-            subtitle = "Fast Linux droplets & containers",
-            url = "https://www.digitalocean.com",
+        q.contains("vps") || q.contains("server") || q.contains("linux") || q.contains("docker") -> listOf(
+            ContextualResourceItem("D", "DigitalOcean — Cloud VPS", "Fast Linux droplets & Docker", "https://www.digitalocean.com"),
+            ContextualResourceItem("H", "Hetzner Cloud — High Value VPS", "NVMe Linux servers at low cost", "https://www.hetzner.com/cloud"),
+            ContextualResourceItem("C", "Cloudflare — Tunnel & Zero Trust", "Expose local servers securely", "https://www.cloudflare.com"),
         )
-        q.contains("domain") || q.contains("site") || q.contains("web") -> ContextualResourceItem(
-            badge = "C",
-            title = "Cloudflare — Domains & DNS",
-            subtitle = "Free SSL, CDN & Workers",
-            url = "https://www.cloudflare.com",
+        q.contains("domain") || q.contains("site") || q.contains("web") -> listOf(
+            ContextualResourceItem("C", "Cloudflare — Domains & DNS", "At-cost domains & free SSL", "https://www.cloudflare.com"),
+            ContextualResourceItem("H", "Hostinger — Web & Domains", "Fast domain & site setup", "https://www.hostinger.com"),
+            ContextualResourceItem("V", "Vercel — Frontend Cloud", "Ship sites in seconds", "https://vercel.com"),
         )
-        else -> ContextualResourceItem(
-            badge = "O",
-            title = "OpenRouter — Unified AI APIs",
-            subtitle = "Access top coding models fast",
-            url = "https://openrouter.ai",
+        else -> listOf(
+            ContextualResourceItem("O", "OpenRouter — Unified AI APIs", "Access top coding models fast", "https://openrouter.ai"),
+            ContextualResourceItem("G", "Google AI Studio — Gemini API", "Fast free-tier Gemini keys", "https://aistudio.google.com"),
+            ContextualResourceItem("R", "Render — Free Cloud Hosting", "Deploy bots, APIs & sites", "https://render.com"),
+            ContextualResourceItem("C", "Cloudflare — Edge & DNS", "Fast global network & Workers", "https://www.cloudflare.com"),
         )
     }
+    return pool[rotateIndex % pool.size]
+}
+
+private fun extractAdKeywords(hint: String): List<String> {
+    if (hint.isBlank()) return emptyList()
+    val stopWords = setOf("the", "and", "for", "with", "this", "that", "hai", "kya", "karo", "kaise", "mujhe", "mein", "bhi", "ek")
+    return hint.lowercase()
+        .split(Regex("[^a-z0-9]+"))
+        .filter { it.length >= 3 && it !in stopWords }
+        .distinct()
+        .take(5)
 }

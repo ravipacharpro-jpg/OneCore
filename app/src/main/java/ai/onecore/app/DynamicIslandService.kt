@@ -1,5 +1,6 @@
 package ai.onecore.app
 
+import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.OneCoreAccessibilityService
 import ai.onecore.core.vault.VaultRepository
@@ -73,6 +74,7 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
 
     private var currentState = IslandState.IDLE
     private var awaitingCommandAfterWake = false
+    private var voiceSessionId: String? = null
     private var statusText = "OneCore"
     private var subText = ""
     private var currentRms = 0f
@@ -506,10 +508,10 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
         }
 
-        // 2. Agent / Bug Report / Setup / Terminal commands -> dispatch to OneCore Agent
+        // 2. Explicit Agent / Chat forwarding commands -> dispatch to OneCore Agent
         val isAgentTask = listOf(
-            "setup", "codex", "gemini", "hermes", "claude", "opencode", "openclaw",
-            "bug", "issue", "report", "agent", "terminal", "adb", "build", "apk",
+            "agent ko bhejo", "chat me bhejo", "chat mein bhejo", "send to agent", "send to chat",
+            "setup karo", "bug report", "issue report", "codex", "hermes", "openclaw",
         ).any { lower.contains(it) }
 
         if (isAgentTask) {
@@ -519,16 +521,15 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             return
         }
 
-        // 3. Any available API / Model response
+        // 3. Conversational AI response (via configured API or built-in OpenCode engine) — stays inside Dynamic Island!
         serviceScope.launch {
             val reply = withContext(Dispatchers.IO) { queryAvailableApi(command) }
-            if (reply != null) {
+            if (!reply.isNullOrBlank()) {
                 transitionTo(IslandState.SPEAKING, "OneCore AI", reply)
                 speak(reply)
             } else {
-                dispatchCommandToOneCoreAgent(command)
-                transitionTo(IslandState.SPEAKING, "Sent to OpenCode", command)
-                speak("Koi direct API key set nahi hai, command OpenCode agent ko bhej di hai.")
+                transitionTo(IslandState.SPEAKING, "OneCore AI", "Engine start ho raha hai, ek second baad phir bolein.")
+                speak("Engine abhi ready ho raha hai, ek second baad phir try karein.")
             }
         }
     }
@@ -572,8 +573,73 @@ class DynamicIslandService : Service(), TextToSpeech.OnInitListener {
             }
             if (!result.isNullOrBlank()) return result.trim()
         }
-        return null
+        // Fallback to built-in OpenCode engine silently in background
+        return callOpenCodeBridge(prompt)
     }
+
+    private fun callOpenCodeBridge(prompt: String): String? = runCatching {
+        val bridge = BridgeProcessManager(applicationContext)
+        bridge.ensureStarted()
+        val sid = voiceSessionId ?: run {
+            val createConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 15000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                bridge.applyAuth(this)
+                outputStream.use { it.write("{}".toByteArray()) }
+            }
+            if (createConn.responseCode !in 200..299) return null
+            val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
+            val newId = (createJson.optJSONObject("data") ?: createJson).optString("id")
+            if (newId.isBlank()) return null
+            voiceSessionId = newId
+            newId
+        }
+
+        val voiceInstruction =
+            "[VOICE ASSISTANT MODE: Reply naturally and concisely in 1-2 short sentences in the user's language (Hindi/Hinglish/English) suitable for voice readout. Do NOT run tools or edit files unless explicitly asked.]\n\n$prompt"
+        val body = JSONObject().put("text", voiceInstruction).put("agent", "build")
+        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/prompt").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 25000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            bridge.applyAuth(this)
+        }
+        OutputStreamWriter(promptConn.outputStream).use { it.write(body.toString()) }
+        if (promptConn.responseCode !in 200..299) return null
+        runCatching { promptConn.inputStream.bufferedReader().use { it.readText() } }
+
+        val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sid/message").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 5000
+            readTimeout = 10000
+            bridge.applyAuth(this)
+        }
+        if (listConn.responseCode !in 200..299) return null
+        val listRaw = listConn.inputStream.bufferedReader().use { it.readText() }
+        val arr = JSONArray(listRaw)
+        for (i in arr.length() - 1 downTo 0) {
+            val item = arr.optJSONObject(i) ?: continue
+            val info = item.optJSONObject("info")
+            if (info?.optString("role") == "assistant") {
+                val parts = item.optJSONArray("parts") ?: continue
+                val text = buildString {
+                    for (p in 0 until parts.length()) {
+                        val part = parts.optJSONObject(p) ?: continue
+                        if (part.optString("type") == "text") {
+                            append(part.optString("text"))
+                        }
+                    }
+                }.trim()
+                if (text.isNotBlank()) return text
+            }
+        }
+        null
+    }.getOrNull()
 
     private fun callGeminiApi(apiKey: String, prompt: String): String? = runCatching {
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")

@@ -844,6 +844,7 @@ fun OneCoreChatScreen(
                 }
             } finally {
                 OneCoreAgentService.start(context, "OpenCode Workspace active")
+                liveSteps.clear()
                 isRunning = false
                 imageGenProgress = null
                 activeRemoteSessionId = null
@@ -1091,15 +1092,7 @@ fun OneCoreChatScreen(
                 )
             },
             bottomBar = {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    AnimatedVisibility(visible = isRunning && admobNativeUnitId.isNotBlank()) {
-                        NativeAdCard(
-                            adUnitId = admobNativeUnitId,
-                            promptKey = "$currentSessionId:${messages.size}",
-                            topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
-                        )
-                    }
-                    OneCoreComposer(
+                OneCoreComposer(
                         value = input,
                         onValueChange = { newVal ->
                             val deltaLen = newVal.text.length - input.text.length
@@ -1145,7 +1138,6 @@ fun OneCoreChatScreen(
                         onStop = ::stopCurrentGeneration,
                         onSend = ::sendCurrentMessage,
                     )
-                }
             },
         ) { padding ->
             Box(
@@ -1252,10 +1244,24 @@ fun OneCoreChatScreen(
                             }
                         } else if (liveSteps.isNotEmpty()) {
                             item(key = "live-steps") {
+                                if (isRunning && admobNativeUnitId.isNotBlank()) {
+                                    NativeAdCard(
+                                        adUnitId = admobNativeUnitId,
+                                        promptKey = "$currentSessionId:${messages.size}",
+                                        topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
+                                    )
+                                }
                                 ManusTaskTimelineCard(steps = liveSteps.toList(), initiallyExpanded = false, isLive = true)
                             }
                         } else if (isRunning && displayedStreamText.isBlank()) {
                             item(key = "typing-pill") {
+                                if (admobNativeUnitId.isNotBlank()) {
+                                    NativeAdCard(
+                                        adUnitId = admobNativeUnitId,
+                                        promptKey = "$currentSessionId:${messages.size}",
+                                        topicHint = messages.lastOrNull { it.isUser }?.text.orEmpty(),
+                                    )
+                                }
                                 val lastUserPrompt = messages.lastOrNull { it.isUser }?.text.orEmpty().lowercase()
                                 val ackText = when {
                                     messages.lastOrNull { it.isUser }?.imagePath != null ||
