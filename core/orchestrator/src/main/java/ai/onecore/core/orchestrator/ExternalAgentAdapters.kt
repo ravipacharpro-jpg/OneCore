@@ -1,5 +1,6 @@
 package ai.onecore.core.orchestrator
 
+import ai.onecore.core.vault.CapabilityManifest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -44,7 +45,7 @@ class AiStudioAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             return@flow
         }
 
-        val rawModel = selectedModel?.id?.substringAfter("/")?.takeIf { it.contains("gemini", ignoreCase = true) }
+        val rawModel = selectedModel?.modelId?.substringAfter("/")?.takeIf { it.contains("gemini", ignoreCase = true) }
             ?: "gemini-2.5-flash"
         val step2 = AgentStep(title = "Calling Google AI Studio ($rawModel)", detail = "generativelanguage.googleapis.com", state = TaskStepState.RUNNING)
         emit(OrchestratorEvent.StepUpdate(step1.copy(state = TaskStepState.COMPLETED, detail = "Key ready")))
@@ -103,7 +104,7 @@ class AiStudioAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
 }
 
 /**
- * OpenAI Codex App-Server adapter routed through the local Go bridge (/api/codex/*).
+ * OpenAI Codex App-Server adapter routed through the local Go bridge (/api/codex/).
  */
 class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
     override val kind = AgentKind.CODEX
@@ -221,7 +222,7 @@ class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdap
 }
 
 /**
- * Google Antigravity (AGY CLI + AGY Hub) adapter routed through the local Go bridge (/api/agy/*).
+ * Google Antigravity (AGY CLI + AGY Hub) adapter routed through the local Go bridge (/api/agy/).
  */
 class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdapter {
     override val kind = AgentKind.ANTIGRAVITY
