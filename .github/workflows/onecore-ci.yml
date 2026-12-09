@@ -32,8 +32,7 @@ jobs:
           fi
       - name: Build OneCore Release APK
         env:
-          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
-          ADMOB_NATIVE_UNIT_ID: ${{ secrets.ADMOB_NATIVE_UNIT_ID }}
+          STARTIO_APP_ID: ${{ secrets.STARTIO_APP_ID }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -52,8 +51,8 @@ jobs:
           MSG=$(git log -1 --pretty=%s)
           NOTES="Latest main build ($SHORT_SHA): $MSG"
           if gh release view latest >/dev/null 2>&1; then
-            gh release edit latest --title "OneCore Latest ($SHORT_SHA)" --notes "$NOTES"
+            gh release edit latest --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES"
             gh release upload latest "$APK" --clobber
           else
-            gh release create latest "$APK" --title "OneCore Latest ($SHORT_SHA)" --notes "$NOTES" --latest
+            gh release create latest "$APK" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES" --latest
           fi
