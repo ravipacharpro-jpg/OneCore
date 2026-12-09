@@ -142,7 +142,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
                     shim.setExecutable(true, false)
                 }
             }
-            patchAndroidTermuxCheck()
+            patchGeminiCliForAndroid()
             findGeminiBinary() ?: error("gemini binary not found after install")
         }
     }
@@ -170,7 +170,7 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
             settingsFile.writeText(settingsJson.toString(2))
 
             onStatus("Starting Google OAuth login...")
-            patchAndroidTermuxCheck()
+            patchGeminiCliForAndroid()
             val bash = File(bridge.prefixDir, "bin/bash").takeIf { it.exists() }?.absolutePath ?: "/system/bin/sh"
             listOf("xdg-open", "termux-open-url").forEach { shimName ->
                 val shim = File(bridge.prefixDir, "bin/$shimName")
@@ -269,17 +269,36 @@ class GoogleCliAccountManager(private val bridge: BridgeProcessManager) {
         return code to out
     }
 
-    private fun patchAndroidTermuxCheck() {
-        val bundleDir = File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli/bundle")
-        if (!bundleDir.exists()) return
-        val needle = """throw new Error("You need to install Termux for this module to work on Android: https://termux.com")"""
-        val needleSingle = """throw new Error('You need to install Termux for this module to work on Android: https://termux.com')"""
-        val replacement = """return { default: { read: async () => "", write: async () => {}, readSync: () => "", writeSync: () => {} } }"""
-        bundleDir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.forEach { jsFile ->
-            runCatching {
-                val text = jsFile.readText()
-                if (text.contains(needle) || text.contains(needleSingle)) {
-                    jsFile.writeText(text.replace(needle, replacement).replace(needleSingle, replacement))
+    private fun patchGeminiCliForAndroid() {
+        val pkgRoot = File(bridge.homeDir, ".npm-global/lib/node_modules/@google/gemini-cli")
+        val bundleDir = File(pkgRoot, "bundle")
+        if (bundleDir.exists()) {
+            val needle = """throw new Error("You need to install Termux for this module to work on Android: https://termux.com")"""
+            val needleSingle = """throw new Error('You need to install Termux for this module to work on Android: https://termux.com')"""
+            val replacement = """return { default: { read: async () => "", write: async () => {}, readSync: () => "", writeSync: () => {} } }"""
+            bundleDir.listFiles()?.filter { it.isFile && it.name.endsWith(".js") }?.forEach { jsFile ->
+                runCatching {
+                    val text = jsFile.readText()
+                    if (text.contains(needle) || text.contains(needleSingle)) {
+                        jsFile.writeText(text.replace(needle, replacement).replace(needleSingle, replacement))
+                    }
+                }
+            }
+        }
+        // Stub node-pty if native pty.node binary is missing on Android ARM64 so gemini-cli falls back to child_process
+        val ptyCandidates = listOf(
+            File(pkgRoot, "node_modules/node-pty"),
+            File(bridge.homeDir, ".npm-global/lib/node_modules/node-pty"),
+        )
+        ptyCandidates.filter { it.exists() }.forEach { ptyDir ->
+            val hasNative = File(ptyDir, "build/Release/pty.node").exists() || File(ptyDir, "build/Debug/pty.node").exists()
+            val indexJs = File(ptyDir, "lib/index.js")
+            if (!hasNative && indexJs.exists()) {
+                runCatching {
+                    indexJs.writeText(
+                        "exports.spawn = function() { throw new Error('PTY unavailable on Android'); };\n" +
+                            "exports.open = function() { throw new Error('PTY unavailable on Android'); };\n",
+                    )
                 }
             }
         }
