@@ -21,7 +21,7 @@ android {
     defaultConfig {
         applicationId = "ai.onecore.app"
         minSdk = 26
-        targetSdk = 28
+        targetSdk = 35
         versionCode = computedVersionCode
         versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a") }
