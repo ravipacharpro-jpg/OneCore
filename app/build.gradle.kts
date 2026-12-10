@@ -19,7 +19,7 @@ android {
     val computedVersionCode = maxOf(envVersionCode ?: 0, localVersionCode).coerceAtLeast(3)
 
     defaultConfig {
-        applicationId = "ai.onecore.app"
+        applicationId = "ai.tuntun.app"
         minSdk = 26
         targetSdk = 35
         versionCode = computedVersionCode
