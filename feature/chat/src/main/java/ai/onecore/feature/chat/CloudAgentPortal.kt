@@ -229,65 +229,6 @@ internal suspend fun installBridgeCli(
     false
 }
 
-internal suspend fun fetchCodexModels(context: Context): List<ModelOption> = withContext(Dispatchers.IO) {
-    val bridgeAuth = BridgeProcessManager(context)
-    val res = bridgePost(
-        bridgeAuth,
-        "/api/codex/rpc",
-        JSONObject().put("method", "model/list").put("params", JSONObject()).put("timeout_ms", 5000).toString(),
-    )
-    val arr = res?.optJSONObject("result")?.optJSONArray("data")
-        ?: res?.optJSONObject("result")?.optJSONArray("models")
-    val list = mutableListOf<ModelOption>()
-    if (arr != null) {
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id").ifBlank { obj.optString("model") }
-            val name = obj.optString("displayName").ifBlank { obj.optString("name") }.ifBlank { id }
-            if (id.isNotBlank()) {
-                list.add(ModelOption(providerId = "codex", modelId = id, displayName = name, supportsReasoning = true))
-            }
-        }
-    }
-    if (list.isEmpty()) {
-        list.addAll(
-            listOf(
-                ModelOption(providerId = "codex", modelId = "gpt-5.3-codex", displayName = "GPT-5.3 Codex", supportsReasoning = true),
-                ModelOption(providerId = "codex", modelId = "gpt-5.1-codex", displayName = "GPT-5.1 Codex", supportsReasoning = true),
-                ModelOption(providerId = "codex", modelId = "o3", displayName = "o3", supportsReasoning = true),
-            ),
-        )
-    }
-    list
-}
-
-internal suspend fun fetchAgyModels(context: Context): List<ModelOption> = withContext(Dispatchers.IO) {
-    val bridgeAuth = BridgeProcessManager(context)
-    val res = bridgeGet(bridgeAuth, "/api/models")
-    val arr = res?.optJSONArray("models") ?: res?.optJSONArray("data")
-    val list = mutableListOf<ModelOption>()
-    if (arr != null) {
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val id = obj.optString("id").ifBlank { obj.optString("modelId") }.ifBlank { obj.optString("name") }
-            val name = obj.optString("displayName").ifBlank { obj.optString("label") }.ifBlank { id }
-            if (id.isNotBlank()) {
-                list.add(ModelOption(providerId = "antigravity", modelId = id, displayName = name, supportsReasoning = true))
-            }
-        }
-    }
-    if (list.isEmpty()) {
-        list.addAll(
-            listOf(
-                ModelOption(providerId = "antigravity", modelId = "gemini-2.5-pro", displayName = "Gemini 2.5 Pro", supportsReasoning = true),
-                ModelOption(providerId = "antigravity", modelId = "gemini-2.5-flash", displayName = "Gemini 2.5 Flash"),
-                ModelOption(providerId = "antigravity", modelId = "claude-sonnet-4", displayName = "Claude Sonnet 4", supportsReasoning = true),
-            ),
-        )
-    }
-    list
-}
-
 /**
  * Runs AntiGem's exact 1-click browser OAuth flow via the local Go bridge:
  * Requests the real OAuth URL from Go bridge (/api/auth/start-login or /api/codex/rpc account/login/start)
