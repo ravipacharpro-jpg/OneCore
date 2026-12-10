@@ -835,6 +835,21 @@ fun OneCoreChatScreen(
         }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (isRunning && !alreadyAddedToChat) {
+            // AntiGem-style steering: a message typed mid-run goes straight into the live OpenCode
+            // session (delivered before the next model call) instead of waiting in a local queue.
+            val steerSession = activeRemoteSessionId ?: chatRemoteSessionId
+            if (activeAgent == AgentKind.OPENCODE && activeCustomAgent == null && !steerSession.isNullOrBlank()) {
+                scope.launch {
+                    val sent = orchestrator.steer(steerSession, promptToAgent)
+                    if (sent.isSuccess) {
+                        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = displayPrompt, imagePath = userImagePath))
+                    } else {
+                        // Keep the message instead of losing it when the live run cannot take it.
+                        queuedPrompts.add(Triple(promptToAgent, displayPrompt, userImagePath))
+                    }
+                }
+                return
+            }
             queuedPrompts.add(Triple(promptToAgent, displayPrompt, userImagePath))
             return
         }
@@ -889,6 +904,8 @@ fun OneCoreChatScreen(
                                     current.isBlank() -> incoming
                                     incoming.startsWith(current) -> incoming
                                     current.startsWith(incoming) -> current
+                                    incoming.endsWith(current) -> incoming
+                                    current.endsWith(incoming) -> current
                                     else -> "$current\n\n$incoming"
                                 }
                             }
@@ -920,10 +937,17 @@ fun OneCoreChatScreen(
                             pendingQuestion = null
                             questionSending = false
                             liveSteps.clear()
+                            val streamed = streamingText.trim()
                             streamingText = ""
                             imageGenProgress = null
                             activeRemoteSessionId = null
-                            messages.add(event.finalMessage)
+                            // Never drop text that was already on screen if the final message arrives empty.
+                            val finalMessage = if (event.finalMessage.text.isBlank() && streamed.isNotBlank()) {
+                                event.finalMessage.copy(text = streamed)
+                            } else {
+                                event.finalMessage
+                            }
+                            messages.add(finalMessage)
                             resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList(), customAgentId = activeCustomAgent?.id)
                             isRunning = false
                         }
@@ -1079,7 +1103,11 @@ fun OneCoreChatScreen(
                                             messages.clear()
                                             messages.addAll(loaded)
                                             liveSteps.clear()
+                                            streamingText = ""
+                                            displayedStreamText = ""
                                             currentSessionId = session.id
+                                            chatRemoteSessionId = session.remoteSessionId
+                                            activeRemoteSessionId = null
                                             activeAgent = session.agent
                                             activeCustomAgent = if (session.customAgentId != null) {
                                                 customAgents.firstOrNull { it.id == session.customAgentId }
@@ -3695,7 +3723,8 @@ private fun QuestionAnswerCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Question from OpenCode",
+                text = question.title.takeIf { it.isNotBlank() && !it.equals("Questions", ignoreCase = true) }
+                    ?: "Question from OpenCode",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,

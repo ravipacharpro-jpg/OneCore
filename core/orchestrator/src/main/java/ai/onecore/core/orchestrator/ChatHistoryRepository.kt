@@ -58,6 +58,14 @@ class ChatHistoryRepository(context: Context) {
                         isUser = o.optBoolean("isUser"),
                         agent = agent,
                         text = o.optString("text"),
+                        imagePath = o.optString("imagePath").ifBlank { null },
+                        attachmentPaths = o.optJSONArray("attachmentPaths")?.let { paths ->
+                            buildList {
+                                for (k in 0 until paths.length()) {
+                                    paths.optString(k).takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
+                            }
+                        } ?: emptyList(),
                         steps = steps,
                         timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
                     )
@@ -93,6 +101,8 @@ class ChatHistoryRepository(context: Context) {
                     .put("isUser", m.isUser)
                     .put("agent", m.agent.id)
                     .put("text", m.text)
+                    .put("imagePath", m.imagePath ?: "")
+                    .put("attachmentPaths", JSONArray(m.attachmentPaths))
                     .put("steps", stepsArr)
                     .put("timestampMs", m.timestampMs)
             )
