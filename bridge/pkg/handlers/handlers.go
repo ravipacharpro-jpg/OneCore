@@ -2271,6 +2271,15 @@ func (h *Handler) GetLoginURLHandler(w http.ResponseWriter, r *http.Request) {
 
 // StartLoginHandler sends a Login request to the AGY Hub RPC server.
 func (h *Handler) StartLoginHandler(w http.ResponseWriter, r *http.Request) {
+	if h.HubManager != nil && !h.HubManager.Disabled && !h.HubManager.IsRunning() {
+		if err := h.HubManager.Start(); err != nil {
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"success": false,
+				"error":   fmt.Sprintf("AGY Hub failed to start: %v", err),
+			})
+			return
+		}
+	}
 	hubPort := "1235"
 	if h.HubManager != nil && h.HubManager.HubPort != "" {
 		hubPort = h.HubManager.HubPort

@@ -107,17 +107,65 @@ class CodexAdapter(private val bridge: BridgeProcessManager? = null) : AgentAdap
                     ?: error("No Codex threadId returned")
             }
 
-            val turnRes = postRpc(
-                "turn/start",
-                JSONObject()
-                    .put("threadId", threadId)
-                    .put("input", JSONArray().put(JSONObject().put("type", "text").put("text", prompt))),
-                timeoutMs = 90000,
-            )
-            if (!turnRes.optBoolean("success", false)) {
-                error(turnRes.optString("error", "Codex turn failed — check ChatGPT / OpenAI sign-in in Settings → AI Agents"))
+            val turnParams = JSONObject()
+                .put("threadId", threadId)
+                .put("input", JSONArray().put(JSONObject().put("type", "text").put("text", prompt)))
+            selectedModel?.modelId?.takeIf { it.isNotBlank() && selectedModel.providerId == "codex" }?.let {
+                turnParams.put("model", it)
             }
-            Pair(threadId, turnRes.optJSONObject("result")?.toString() ?: "Codex turn completed.")
+            val turnRes = postRpc("turn/start", turnParams, timeoutMs = 90000)
+            if (!turnRes.optBoolean("success", false)) {
+                error(turnRes.optString("error", "Codex turn failed — sign in to Codex first"))
+            }
+            val turnObj = turnRes.optJSONObject("result")?.optJSONObject("turn")
+            val turnId = turnObj?.optString("id").orEmpty()
+            var finalReply = ""
+            var lastStatus = turnObj?.optString("status").orEmpty()
+
+            if (lastStatus == "inProgress" || lastStatus.isBlank()) {
+                for (attempt in 0 until 150) {
+                    delay(600)
+                    val readRes = postRpc(
+                        "thread/read",
+                        JSONObject().put("threadId", threadId).put("includeTurns", true),
+                        timeoutMs = 10000,
+                    )
+                    val threadObj = readRes.optJSONObject("result")?.optJSONObject("thread")
+                        ?: readRes.optJSONObject("result")
+                    val turns = threadObj?.optJSONArray("turns") ?: JSONArray()
+                    var matchedTurn: JSONObject? = null
+                    for (i in turns.length() - 1 downTo 0) {
+                        val t = turns.optJSONObject(i) ?: continue
+                        if (turnId.isBlank() || t.optString("id") == turnId) {
+                            matchedTurn = t
+                            break
+                        }
+                    }
+                    if (matchedTurn != null) {
+                        lastStatus = matchedTurn.optString("status", "")
+                        val items = matchedTurn.optJSONArray("items") ?: JSONArray()
+                        val msgTexts = mutableListOf<String>()
+                        for (j in 0 until items.length()) {
+                            val item = items.optJSONObject(j) ?: continue
+                            if (item.optString("type") == "agentMessage") {
+                                item.optString("text").takeIf { it.isNotBlank() }?.let { msgTexts.add(it) }
+                            }
+                        }
+                        if (msgTexts.isNotEmpty()) {
+                            finalReply = msgTexts.joinToString("\n\n").trim()
+                        }
+                        if (lastStatus != "inProgress") {
+                            if (lastStatus == "failed") {
+                                val errMsg = matchedTurn.optJSONObject("error")?.optString("message")
+                                    ?.takeIf { it.isNotBlank() } ?: "Codex turn failed"
+                                error(errMsg)
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            Pair(threadId, finalReply.ifBlank { "Codex finished ($lastStatus) with empty message." })
         }
 
         rpcOutcome.fold(

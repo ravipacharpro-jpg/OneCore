@@ -639,28 +639,39 @@ fun OneCoreChatScreen(
         tts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, messageId)
     }
 
-    fun loadModels() {
-        if (availableModels.isEmpty()) modelsLoading = true
+    fun loadModels(forAgent: AgentKind = activeAgent) {
+        modelsLoading = true
         scope.launch {
-            val m = BridgeCatalog.fetchOpenCodeModels(bridge)
-            if (m.isNotEmpty()) {
-                availableModels = m
-                selectedModel?.let { current ->
-                    val fresh = m.firstOrNull { it.providerId == current.providerId && it.modelId == current.modelId }
-                    if (fresh != null) {
-                        selectedModel = fresh
+            when {
+                activeCustomAgent != null -> {}
+                forAgent == AgentKind.CODEX -> {
+                    availableModels = fetchCodexModels(context)
+                }
+                forAgent == AgentKind.ANTIGRAVITY -> {
+                    availableModels = fetchAgyModels(context)
+                }
+                else -> {
+                    val m = BridgeCatalog.fetchOpenCodeModels(bridge)
+                    if (m.isNotEmpty()) {
+                        availableModels = m
+                        selectedModel?.let { current ->
+                            val fresh = m.firstOrNull { it.providerId == current.providerId && it.modelId == current.modelId }
+                            if (fresh != null) {
+                                selectedModel = fresh
+                            }
+                        }
                     }
+                    val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
+                    if (integ.isNotEmpty()) availableIntegrations = integ
                 }
             }
-            val integ = BridgeCatalog.fetchOpenCodeIntegrations(bridge)
-            if (integ.isNotEmpty()) availableIntegrations = integ
             modelsLoading = false
         }
     }
 
     fun switchAgent(kind: AgentKind, custom: CustomAgentProfile?) {
-        val currentKey = activeCustomAgent?.id ?: "opencode"
-        val targetKey = custom?.id ?: "opencode"
+        val currentKey = activeCustomAgent?.id ?: activeAgent.id
+        val targetKey = custom?.id ?: kind.id
         if (currentKey == targetKey && activeAgent == kind) return
 
         // Non-destructive switch: snapshot current agent's session without killing background runs.
@@ -1096,8 +1107,8 @@ fun OneCoreChatScreen(
                         },
                         onOpenModels = {
                             showModelSheet = true
-                            if (activeCustomAgent == null && activeAgent == AgentKind.OPENCODE) {
-                                loadModels()
+                            if (activeCustomAgent == null) {
+                                loadModels(activeAgent)
                             }
                         },
                         onOpenCustomLogin = {
@@ -1944,58 +1955,53 @@ private fun OneCoreTopBar(
                 IconButton(onClick = onOpenMenu) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
-                if (activeAgent.supportsLocalBridgeOAuth() && activeCustomAgent == null) {
-                    Text(
-                        text = activeAgent.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                    )
-                } else {
-                    Surface(
-                        onClick = onOpenModels,
-                        shape = OneCoreTokens.Radii.Pill,
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                Surface(
+                    onClick = onOpenModels,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (activeCustomAgent != null) {
-                                        selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
-                                            ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
-                                    } else {
-                                        selectedModel?.takeIf { !it.providerId.startsWith("custom:") }?.displayName ?: "Big Pickle (Default)"
-                                    },
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = if (activeCustomAgent != null) {
-                                        "${activeCustomAgent.displayName} · Isolated"
-                                    } else {
-                                        "${activeAgent.displayName} · $reasoningLevel"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Icon(
-                                Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Switch model",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (activeCustomAgent != null) {
+                                    selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                        ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+                                } else if (activeAgent.supportsLocalBridgeOAuth()) {
+                                    selectedModel?.takeIf { it.providerId == activeAgent.id }?.displayName
+                                        ?: "${activeAgent.displayName} (Default)"
+                                } else {
+                                    selectedModel?.takeIf { !it.providerId.startsWith("custom:") && it.providerId != "codex" && it.providerId != "antigravity" }?.displayName
+                                        ?: "Big Pickle (Default)"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (activeCustomAgent != null) {
+                                    "${activeCustomAgent.displayName} · Isolated"
+                                } else {
+                                    "${activeAgent.displayName} · $reasoningLevel"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                        Icon(
+                            Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Switch model",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
                     }
                 }
                 if (!isOnline) {
@@ -2048,10 +2054,8 @@ private fun OneCoreTopBar(
                         )
                     }
                 }
-                if (!activeAgent.supportsLocalBridgeOAuth() || activeCustomAgent != null) {
-                    IconButton(onClick = onNewChat) {
-                        Icon(Icons.Rounded.Add, contentDescription = "New Chat")
-                    }
+                IconButton(onClick = onNewChat) {
+                    Icon(Icons.Rounded.Add, contentDescription = "New Chat")
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
