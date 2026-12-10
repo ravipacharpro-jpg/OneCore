@@ -385,7 +385,7 @@ internal fun NativeAdCard(
                                         factory = { ctx ->
                                             val bannerWidth = minOf(320, (configuration.screenWidthDp - 32).coerceAtLeast(220))
                                             AdView(ctx).apply {
-                                                adUnitId = adMobBannerUnitId
+                                                this.adUnitId = adMobBannerUnitId
                                                 setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, bannerWidth))
                                                 adListener = object : AdListener() {
                                                     override fun onAdLoaded() {
