@@ -10,6 +10,7 @@ import ai.onecore.core.orchestrator.ManagedModuleInfo
 import ai.onecore.core.orchestrator.ModuleInstallState
 import ai.onecore.core.orchestrator.OneCoreAccessibilityService
 import ai.onecore.core.orchestrator.OneCoreAdbPairManager
+import ai.onecore.core.orchestrator.OneCoreDiagnostics
 import ai.onecore.core.vault.CapabilityManifest
 import ai.onecore.core.vault.VaultRepository
 import android.content.Intent
@@ -35,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -139,6 +141,7 @@ fun SettingsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
 
     ModalBottomSheet(
@@ -324,6 +327,22 @@ fun SettingsSheet(
                             subtitle = "Isolated OpenCode Workspace · ${activeAgent.displayName}",
                             showChevron = false,
                             onClick = {},
+                        )
+                    }
+
+                    SettingsSectionGroup(title = "SUPPORT") {
+                        SettingsGroupRow(
+                            icon = Icons.Rounded.BugReport,
+                            badgeColor = Color(0xFFFF453A),
+                            title = "Diagnostics & Logs",
+                            subtitle = "Export logs, device info & crash report",
+                            showChevron = false,
+                            onClick = {
+                                scope.launch {
+                                    val file = OneCoreDiagnostics.export(context)
+                                    if (file != null) OneCoreDiagnostics.share(context, file)
+                                }
+                            },
                         )
                     }
                 }

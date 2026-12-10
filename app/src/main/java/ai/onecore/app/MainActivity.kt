@@ -6,6 +6,7 @@ import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.DynamicIslandPrefs
 import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreAgentService
+import ai.onecore.core.orchestrator.OneCoreDiagnostics
 import ai.onecore.core.vault.VaultRepository
 import ai.onecore.feature.chat.OneCoreChatScreen
 import android.content.BroadcastReceiver
@@ -33,6 +34,7 @@ import com.google.android.gms.ads.MobileAds
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        OneCoreDiagnostics.installCrashHandler(this)
         runCatching {
             // Explicitly make sure test ads are off; leaving them on keeps the Start.io dashboard at 0.
             StartAppSDK.setTestAdsEnabled(false)
