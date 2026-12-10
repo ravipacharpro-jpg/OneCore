@@ -511,6 +511,7 @@ fun OneCoreChatScreen(
     LaunchedEffect(isOnline) {
         if (isOnline) {
             runCatching { bridge.ensureStarted() }
+            bridge.warmOpenCodeAsync()
         }
     }
 

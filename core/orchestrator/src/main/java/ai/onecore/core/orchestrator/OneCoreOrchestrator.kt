@@ -568,7 +568,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 5000
-            readTimeout = 50000
+            readTimeout = 100000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             bridge.applyAuth(this)
@@ -604,8 +604,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 attempt++
             }
             if (createConn.responseCode !in 200..299) {
-                val detail = bridgeFailure(createConn).first?.let { ": $it" }.orEmpty()
-                error("Could not start OpenCode session (HTTP ${createConn.responseCode})$detail")
+                val failure = bridgeFailure(createConn)
+                val detail = failure.first?.let { ": $it" }.orEmpty()
+                val hint = if (failure.second) ". The engine is still starting — send the message again in a few seconds" else ""
+                error("Could not start OpenCode session (HTTP ${createConn.responseCode})$detail$hint")
             }
             val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
             val sid = (createJson.optJSONObject("data") ?: createJson).optString("id")

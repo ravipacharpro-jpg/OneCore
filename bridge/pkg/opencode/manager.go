@@ -35,7 +35,7 @@ import (
 )
 
 // startTimeout: how long a cold `opencode serve` may take to answer (it is a ~250 MB Bun binary; a phone is slow).
-const startTimeout = 45 * time.Second
+const startTimeout = 90 * time.Second
 
 // Manager owns the OpenCode server process and serves /api/opencode/.
 type Manager struct {

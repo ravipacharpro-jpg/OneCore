@@ -172,6 +172,34 @@ class BridgeProcessManager(private val context: Context) {
         }
     }
 
+    /**
+     * Starts the OpenCode engine before the first message, so the chat does not sit on a
+     * one-minute cold start. Safe to call repeatedly; the bridge keeps a single engine.
+     */
+    fun warmOpenCodeAsync() {
+        scope.launch {
+            repeat(8) {
+                val result = runCatching {
+                    val conn = (URL("$BASE_URL/api/opencode/start").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 3000
+                        readTimeout = 120000
+                        doOutput = true
+                        applyAuth(this)
+                    }
+                    conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode !in 200..299) null
+                    else conn.inputStream.bufferedReader().use { it.readText() }
+                }.getOrNull()
+                if (result != null) {
+                    Log.i("OneCoreBridge", "opencode warm start: $result")
+                    return@launch
+                }
+                delay(4000)
+            }
+        }
+    }
+
     private fun ensureDnsFiles() {
         val resolvContent = "nameserver 8.8.8.8\nnameserver 8.8.4.4\nnameserver 1.1.1.1\n"
         val hostsContent = "127.0.0.1 localhost\n::1 localhost\n"

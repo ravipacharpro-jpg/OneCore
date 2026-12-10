@@ -125,9 +125,15 @@ object OneCoreDiagnostics {
                 setRequestProperty("x-ag${token.padEnd(12, ' ').take(12)}_9qx", "1")
             }
         }
-        val body = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
             ?.bufferedReader()?.use { it.readText() }
-        body?.takeIf { it.isNotBlank() } ?: "(empty response, HTTP ${conn.responseCode})"
+        val payload = body?.takeIf { it.isNotBlank() } ?: "(empty response, HTTP $code)"
+        if (code == 401 || code == 403) {
+            "(HTTP $code: another TunTun build is answering on port 1250 — uninstall the old copy)\n$payload"
+        } else {
+            payload
+        }
     }.getOrElse { "(bridge not reachable: ${it.message})" }
 
     private fun timestamp(): String =
