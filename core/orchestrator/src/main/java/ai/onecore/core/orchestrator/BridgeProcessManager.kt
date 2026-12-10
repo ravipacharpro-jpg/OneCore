@@ -191,6 +191,7 @@ class BridgeProcessManager(private val context: Context) {
 
         val pb = ProcessBuilder(
             bin.absolutePath,
+            "-f",
             "--port", BRIDGE_PORT.toString(),
             "--hub-port", HUB_PORT.toString(),
             "--no-claude",

@@ -847,6 +847,30 @@ func main() {
 		}
 	}
 
+	// Always initialize HubManager before starting HTTP server so handlers never see nil HubManager
+	hubMgr = hub.NewHubManager(hubPort, cfg.WorkspaceDir, cfg.AppDataDir, secToken, resolvedAgyBin)
+	hubMgr.NoPatch = noAgyPatch
+	hub.OnlyOwnHub = noAgyPatch
+	if skipHub {
+		hubMgr.Disabled = true
+		hubMgr.SetStopped()
+	}
+	h.HubManager = hubMgr
+	agyWeb.Attach(hubMgr)
+	wsHub.StatusProv = hubMgr
+	wsHub.HubPort = hubPort
+	hubMgr.OnLoginURL = h.HandleLoginURL
+	hubMgr.OnStatusChange = func(status string, csrfToken string, errorMsg string, logs []string) {
+		wsHub.BroadcastHubStatus(status, hubPort, csrfToken, errorMsg, logs)
+		// agy runs, so it is installed: watch its login for account changes (no-op when already watching)
+		if status == hub.HubStatusOnline {
+			h.EnsureAgyAccountWatcher()
+		}
+	}
+	if !skipHub {
+		hubMgr.StartContinuousMonitor()
+	}
+
 	go func() {
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("Server error: %v", err)
@@ -878,30 +902,6 @@ func main() {
 				shouldStartHub = true
 			}
 		}
-	}
-
-	// Always initialize HubManager (the handlers use it); with --no-hub it is disabled: no monitoring, no probes
-	hubMgr = hub.NewHubManager(hubPort, cfg.WorkspaceDir, cfg.AppDataDir, secToken, resolvedAgyBin)
-	hubMgr.NoPatch = noAgyPatch
-	hub.OnlyOwnHub = noAgyPatch
-	if skipHub {
-		hubMgr.Disabled = true
-		hubMgr.SetStopped()
-	}
-	h.HubManager = hubMgr
-	agyWeb.Attach(hubMgr)
-	wsHub.StatusProv = hubMgr
-	wsHub.HubPort = hubPort
-	hubMgr.OnLoginURL = h.HandleLoginURL
-	hubMgr.OnStatusChange = func(status string, csrfToken string, errorMsg string, logs []string) {
-		wsHub.BroadcastHubStatus(status, hubPort, csrfToken, errorMsg, logs)
-		// agy runs, so it is installed: watch its login for account changes (no-op when already watching)
-		if status == hub.HubStatusOnline {
-			h.EnsureAgyAccountWatcher()
-		}
-	}
-	if !skipHub {
-		hubMgr.StartContinuousMonitor()
 	}
 
 	if shouldStartHub {
