@@ -54,14 +54,7 @@ internal object CloudAgentAccountStore {
     }
 }
 
-internal fun AgentKind.isCloudAgent(): Boolean = when (this) {
-    AgentKind.AI_STUDIO,
-    AgentKind.CODEX,
-    AgentKind.ANTIGRAVITY,
-    AgentKind.DEEPSEEK,
-    AgentKind.GEMINI_WEB -> true
-    else -> false
-}
+internal fun AgentKind.isCloudAgent(): Boolean = supportsLocalBridgeOAuth()
 
 internal fun AgentKind.supportsLocalBridgeOAuth(): Boolean = when (this) {
     AgentKind.ANTIGRAVITY,
@@ -70,12 +63,9 @@ internal fun AgentKind.supportsLocalBridgeOAuth(): Boolean = when (this) {
 }
 
 internal fun cloudUrlForAgent(kind: AgentKind): String = when (kind) {
-    AgentKind.AI_STUDIO -> "https://aistudio.google.com/"
     AgentKind.CODEX -> "https://chatgpt.com/codex"
     AgentKind.ANTIGRAVITY -> "https://antigravity.google/"
-    AgentKind.DEEPSEEK -> "https://chat.deepseek.com/"
-    AgentKind.GEMINI_WEB -> "https://gemini.google.com/"
-    else -> "https://aistudio.google.com/"
+    else -> "https://antigravity.google/"
 }
 
 internal fun openChromeCustomTab(context: Context, url: String) {
