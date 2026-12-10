@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
@@ -24,6 +26,13 @@ class BridgeProcessManager(private val context: Context) {
         const val BRIDGE_PORT = 1250
         const val HUB_PORT = 1251
         const val BASE_URL = "http://127.0.0.1:$BRIDGE_PORT"
+
+        /**
+         * Every screen/service builds its own BridgeProcessManager, so the old per-instance
+         * `startInFlight` flag let two of them unpack glibc into the same paths and spawn two
+         * bridges at once (port clash / corrupted binaries). Serialize globally instead.
+         */
+        private val startMutex = Mutex()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -32,34 +41,28 @@ class BridgeProcessManager(private val context: Context) {
     val glibcDir = prefixDir
     val workspaceDir = File(homeDir, "workspace").apply { mkdirs() }
 
+    @Volatile
     private var process: Process? = null
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
-    @Volatile
-    private var startInFlight = false
-
     fun ensureStarted() {
         if (process?.isAlive == true && _running.value) return
-        if (startInFlight) return
-        startInFlight = true
         scope.launch {
-            try {
+            startMutex.withLock {
                 if (pingBridge() && csrfToken().isNotBlank()) {
                     _running.value = true
-                    return@launch
+                    return@withLock
                 }
                 unpackGlibcIfNeeded()
                 startBridgeProcess()
                 repeat(30) {
                     if (pingBridge() && csrfToken().isNotBlank()) {
                         _running.value = true
-                        return@launch
+                        return@withLock
                     }
                     delay(250)
                 }
-            } finally {
-                startInFlight = false
             }
         }
     }

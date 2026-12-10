@@ -2,6 +2,7 @@ package ai.onecore.core.vault
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.CoroutineScope
@@ -39,46 +40,61 @@ data class TokenRequestPayload(
 
 class VaultRepository(private val context: Context) {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile
-    private var prefs: SharedPreferences? = null
 
-    private val _manifest = MutableStateFlow(emptyManifest())
-    val manifest: StateFlow<CapabilityManifest> = _manifest.asStateFlow()
-
-    init {
-        ioScope.launch {
+    /**
+     * Created lazily (and pre-warmed below) so a caller that runs before the old async init
+     * finished no longer gets a silent null token. That race made the GitHub token never reach
+     * the bridge, and made freshly saved tokens invisible to new VaultRepository instances.
+     */
+    private val prefs: SharedPreferences? by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        runCatching {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
-            prefs = EncryptedSharedPreferences.create(
+            EncryptedSharedPreferences.create(
                 context,
                 "onecore_vault",
                 masterKey,
                 EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
                 EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
             )
+        }.onFailure {
+            Log.e("OneCoreVault", "Encrypted prefs unavailable: ${it.javaClass.simpleName}", it)
+        }.getOrNull()
+    }
+
+    private val _manifest = MutableStateFlow(emptyManifest())
+    val manifest: StateFlow<CapabilityManifest> = _manifest.asStateFlow()
+
+    init {
+        // Warm the keystore/prefs off the main thread; accessors still work without waiting.
+        ioScope.launch {
             _manifest.value = buildManifest()
         }
     }
 
     fun saveToken(provider: String, accountLabel: String, token: String, scopes: List<String>) {
-        val p = prefs ?: return
-        p.edit()
-            .putString("tok_$provider", token.trim())
-            .putString("lbl_$provider", accountLabel.ifBlank { "default" })
-            .putString("scp_$provider", scopes.joinToString(","))
-            .apply()
-        _manifest.value = buildManifest()
+        ioScope.launch {
+            val p = prefs ?: return@launch
+            p.edit()
+                .putString("tok_$provider", token.trim())
+                .putString("lbl_$provider", accountLabel.ifBlank { "default" })
+                .putString("scp_$provider", scopes.joinToString(","))
+                .apply()
+            _manifest.value = buildManifest()
+        }
     }
 
     fun removeToken(provider: String) {
-        val p = prefs ?: return
-        p.edit()
-            .remove("tok_$provider")
-            .remove("lbl_$provider")
-            .remove("scp_$provider")
-            .apply()
-        _manifest.value = buildManifest()
+        ioScope.launch {
+            val p = prefs ?: return@launch
+            p.edit()
+                .remove("tok_$provider")
+                .remove("lbl_$provider")
+                .remove("scp_$provider")
+                .apply()
+            _manifest.value = buildManifest()
+        }
     }
 
     fun hasToken(provider: String): Boolean = !prefs?.getString("tok_$provider", null).isNullOrBlank()

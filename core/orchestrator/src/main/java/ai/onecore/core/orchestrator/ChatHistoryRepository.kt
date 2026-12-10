@@ -5,6 +5,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +25,9 @@ data class ChatSessionSummary(
 class ChatHistoryRepository(context: Context) {
     private val dir = File(context.filesDir, "onecore-chats").apply { mkdirs() }
     private val indexFile = File(dir, "index.json")
+
+    /** Serializes read-modify-write of index.json and session files (saves can race). */
+    private val mutex = Mutex()
 
     private val _sessions = MutableStateFlow<List<ChatSessionSummary>>(emptyList())
     val sessions: StateFlow<List<ChatSessionSummary>> = _sessions.asStateFlow()
@@ -107,24 +112,26 @@ class ChatHistoryRepository(context: Context) {
                     .put("timestampMs", m.timestampMs)
             )
         }
-        File(dir, "$sessionId.json").writeText(arr.toString())
+        mutex.withLock {
+            writeAtomic(File(dir, "$sessionId.json"), arr.toString())
 
-        val firstUserText = messages.firstOrNull { it.isUser }?.text?.trim().orEmpty()
-        val title = firstUserText.ifBlank { agent.displayName }.take(42)
-        val current = _sessions.value.toMutableList()
-        val existingIdx = current.indexOfFirst { it.id == sessionId }
-        val updated = ChatSessionSummary(
-            id = sessionId,
-            title = title,
-            agent = agent,
-            customAgentId = customAgentId,
-            remoteSessionId = remoteSessionId ?: current.getOrNull(existingIdx)?.remoteSessionId,
-            updatedAtMs = System.currentTimeMillis(),
-        )
-        if (existingIdx >= 0) current[existingIdx] = updated else current.add(0, updated)
-        val sorted = current.sortedByDescending { it.updatedAtMs }.take(40)
-        writeIndex(sorted)
-        _sessions.value = sorted
+            val firstUserText = messages.firstOrNull { it.isUser }?.text?.trim().orEmpty()
+            val title = firstUserText.ifBlank { agent.displayName }.take(42)
+            val current = _sessions.value.toMutableList()
+            val existingIdx = current.indexOfFirst { it.id == sessionId }
+            val updated = ChatSessionSummary(
+                id = sessionId,
+                title = title,
+                agent = agent,
+                customAgentId = customAgentId,
+                remoteSessionId = remoteSessionId ?: current.getOrNull(existingIdx)?.remoteSessionId,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            if (existingIdx >= 0) current[existingIdx] = updated else current.add(0, updated)
+            val sorted = current.sortedByDescending { it.updatedAtMs }.take(200)
+            writeIndex(sorted)
+            _sessions.value = sorted
+        }
     }
 
     suspend fun findRelevantSnippets(
@@ -163,10 +170,27 @@ class ChatHistoryRepository(context: Context) {
     }
 
     suspend fun deleteSession(sessionId: String) = withContext(Dispatchers.IO) {
-        File(dir, "$sessionId.json").delete()
-        val updated = _sessions.value.filterNot { it.id == sessionId }
-        writeIndex(updated)
-        _sessions.value = updated
+        mutex.withLock {
+            File(dir, "$sessionId.json").delete()
+            val updated = _sessions.value.filterNot { it.id == sessionId }
+            writeIndex(updated)
+            _sessions.value = updated
+        }
+    }
+
+    /** Write via a temp file so a crash mid-write cannot leave a truncated JSON index. */
+    private fun writeAtomic(file: File, content: String) {
+        val tmp = File(file.parentFile, "${file.name}.tmp")
+        runCatching {
+            tmp.writeText(content)
+            if (!tmp.renameTo(file)) {
+                file.writeText(content)
+                tmp.delete()
+            }
+        }.onFailure {
+            runCatching { tmp.delete() }
+            file.writeText(content)
+        }
     }
 
     private fun readIndex(): List<ChatSessionSummary> {
@@ -177,9 +201,11 @@ class ChatHistoryRepository(context: Context) {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val agent = AgentKind.entries.firstOrNull { it.id == o.optString("agent") } ?: AgentKind.OPENCODE
+                    val id = o.optString("id")
+                    if (id.isBlank()) continue
                     add(
                         ChatSessionSummary(
-                            id = o.getString("id"),
+                            id = id,
                             title = o.optString("title", "Chat"),
                             agent = agent,
                             customAgentId = o.optString("customAgentId").ifBlank { null },
@@ -205,6 +231,6 @@ class ChatHistoryRepository(context: Context) {
                     .put("updatedAtMs", s.updatedAtMs)
             )
         }
-        indexFile.writeText(arr.toString())
+        writeAtomic(indexFile, arr.toString())
     }
 }

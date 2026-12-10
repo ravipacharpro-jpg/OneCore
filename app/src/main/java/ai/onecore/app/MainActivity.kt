@@ -52,7 +52,12 @@ class MainActivity : ComponentActivity() {
                 uiPrefs.registerOnSharedPreferenceChangeListener(listener)
                 onDispose { uiPrefs.unregisterOnSharedPreferenceChangeListener(listener) }
             }
-            val isDark = themeMode != "light"
+            val systemDark = isSystemInDarkTheme()
+            val isDark = when (themeMode) {
+                "light" -> false
+                "dark" -> true
+                else -> systemDark
+            }
             LaunchedEffect(Unit) {
                 bridge.ensureStarted()
                 OneCoreAgentService.start(applicationContext, "OpenCode Workspace active")
