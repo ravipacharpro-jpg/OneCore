@@ -21,7 +21,10 @@ android {
     defaultConfig {
         applicationId = "ai.tuntun.app"
         minSdk = 26
-        targetSdk = 35
+        // OpenCode runs a glibc binary from app data; Android 10+ (targetSdk 29+)
+        // blocks executing files in the app home (W^X), which breaks the engine.
+        // The app is distributed as a direct APK, not via Play Store, so 28 is kept.
+        targetSdk = 28
         versionCode = computedVersionCode
         versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a") }
