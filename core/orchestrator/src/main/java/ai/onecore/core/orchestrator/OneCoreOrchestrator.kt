@@ -574,16 +574,39 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             bridge.applyAuth(this)
             outputStream.use { it.write("{}".toByteArray()) }
         }
+
+        // The bridge answers 503 with {"error": "...", "opencode_unavailable": true} whenever the
+        // engine is not up yet. Read that body instead of throwing the bare status code away.
+        fun bridgeFailure(conn: HttpURLConnection): Pair<String?, Boolean> {
+            val body = runCatching {
+                conn.errorStream?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            val json = runCatching { body?.let { JSONObject(it) } }.getOrNull()
+            val message = json?.optString("error")?.takeIf { it.isNotBlank() }
+            val unavailable = json?.optBoolean("opencode_unavailable", false) ?: false
+            if (message != null) android.util.Log.w("OneCoreOrchestrator", "opencode start failed: $message")
+            return message to unavailable
+        }
+
         val sessionId = if (!existingSessionId.isNullOrBlank()) {
             existingSessionId
         } else {
             onStep(AgentStep(id = "opencode-boot", title = "OpenCode", detail = "Starting engine...", state = TaskStepState.RUNNING))
             var createConn = openSession()
-            if (createConn.responseCode !in 200..299) {
-                delay(1500)
+            var attempt = 0
+            while (createConn.responseCode !in 200..299 && attempt < 2) {
+                val failure = bridgeFailure(createConn)
+                // A failed engine start is sticky until the next attempt: force a fresh
+                // `opencode serve` and give it a bit more time before retrying.
+                if (failure.second) bridge.restartOpenCodeAsync()
+                delay(if (failure.second) 3500L else 1800L)
                 createConn = openSession()
+                attempt++
             }
-            if (createConn.responseCode !in 200..299) error("Could not start OpenCode session (HTTP ${createConn.responseCode})")
+            if (createConn.responseCode !in 200..299) {
+                val detail = bridgeFailure(createConn).first?.let { ": $it" }.orEmpty()
+                error("Could not start OpenCode session (HTTP ${createConn.responseCode})$detail")
+            }
             val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })
             val sid = (createJson.optJSONObject("data") ?: createJson).optString("id")
             if (sid.isBlank()) error("OpenCode returned empty session ID")

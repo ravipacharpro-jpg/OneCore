@@ -7,6 +7,8 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -77,6 +79,9 @@ object OneCoreDiagnostics {
                     appendLine("=== last crash ===")
                     appendLine(if (crashFile.exists()) crashFile.readText() else "(none)")
                     appendLine()
+                    appendLine("=== opencode engine ===")
+                    appendLine(openCodeStatus(context))
+                    appendLine()
                     appendLine("=== logcat (last 3000 lines) ===")
                     appendLine(logcat)
                 },
@@ -104,6 +109,26 @@ object OneCoreDiagnostics {
             )
         }
     }
+
+    /**
+     * Why the OpenCode engine did or did not start: running/starting flags, the last start error
+     * and its recent stdout/stderr lines straight from the bridge.
+     */
+    private fun openCodeStatus(context: Context): String = runCatching {
+        val tokenFile = File(context.filesDir, "onecore-home/.antigem_bridge/csrf_token.txt")
+        val token = if (tokenFile.exists()) tokenFile.readText().trim() else ""
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/status").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 1500
+            readTimeout = 4000
+            if (token.isNotEmpty()) {
+                setRequestProperty("x-ag${token.padEnd(12, ' ').take(12)}_9qx", "1")
+            }
+        }
+        val body = (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() }
+        body?.takeIf { it.isNotBlank() } ?: "(empty response, HTTP ${conn.responseCode})"
+    }.getOrElse { "(bridge not reachable: ${it.message})" }
 
     private fun timestamp(): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
