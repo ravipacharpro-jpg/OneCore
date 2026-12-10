@@ -93,6 +93,13 @@ android {
         disable += setOf("ExpiredTargetSdkVersion")
         abortOnError = false
     }
+
+    packaging {
+        // The Go bridge .so is executed directly, so it must be extracted from the APK.
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
