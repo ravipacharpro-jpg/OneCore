@@ -20,7 +20,11 @@ data class AppReleaseInfo(
     val downloadUrl: String,
     val publishedAtMs: Long,
     val sizeBytes: Long,
+    val versionCode: Long? = null,
 )
+
+/** Package id + versionCode read straight from an APK file. */
+data class ApkIdentity(val packageName: String, val versionCode: Long)
 
 object OneCoreAppUpdater {
     private const val RELEASES_API = "https://api.github.com/repos/ravipacharpro-jpg/TunTun/releases/latest"
@@ -28,12 +32,13 @@ object OneCoreAppUpdater {
     private const val APK_FILE_NAME = "onecore-latest.apk"
     private const val PART_FILE_NAME = "onecore-latest.apk.part"
     private const val META_FILE_NAME = "onecore-latest.meta.json"
+    private val VERSION_CODE_LINE = Regex("(?im)^\\s*versionCode\\s*[:=]\\s*(\\d+)\\s*$")
 
     private fun updatesDir(context: Context): File =
         File(context.cacheDir, UPDATES_DIR).apply { mkdirs() }
 
-    private fun isValidApk(context: Context, file: File): Boolean {
-        if (!file.exists() || file.length() <= 0L) return false
+    fun readApkIdentity(context: Context, file: File): ApkIdentity? {
+        if (!file.exists() || file.length() <= 0L) return null
         return runCatching {
             val pm = context.packageManager
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -41,9 +46,56 @@ object OneCoreAppUpdater {
             } else {
                 @Suppress("DEPRECATION")
                 pm.getPackageArchiveInfo(file.absolutePath, 0)
+            } ?: return null
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
             }
-            info != null
-        }.getOrDefault(false)
+            ApkIdentity(info.packageName, code)
+        }.getOrNull()
+    }
+
+    fun installedVersionCode(context: Context): Long = runCatching {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    }.getOrDefault(0L)
+
+    private fun isValidApk(context: Context, file: File): Boolean =
+        readApkIdentity(context, file) != null
+
+    private fun isExpectedBuild(context: Context, file: File, release: AppReleaseInfo): Boolean {
+        val identity = readApkIdentity(context, file) ?: return false
+        if (identity.packageName != context.packageName) return false
+        return release.versionCode == null || identity.versionCode >= release.versionCode
+    }
+
+    /**
+     * Returns null when the APK can update the installed app in place, or a user-facing
+     * reason when installing it would create a separate app / reinstall the same build.
+     *
+     * Installing an APK whose package id differs from the running app creates a second
+     * icon instead of updating; installing one whose versionCode is not newer either
+     * fails or reinstalls the same build. Both are blocked here.
+     */
+    fun validateInstall(context: Context, apkFile: File): String? {
+        val identity = readApkIdentity(context, apkFile)
+            ?: return "This download is not a valid APK. Tap Retry to download it again."
+        if (identity.packageName != context.packageName) {
+            return "This APK is for ${identity.packageName}, but TunTun is ${context.packageName}. " +
+                "Uninstall the old TunTun copy first, then install the latest build."
+        }
+        val installed = installedVersionCode(context)
+        if (identity.versionCode <= installed) {
+            return "Already up to date: installed build $installed."
+        }
+        return null
     }
 
     private fun clearCache(dir: File) {
@@ -86,27 +138,35 @@ object OneCoreAppUpdater {
             meta.optString("downloadUrl") == release.downloadUrl
         if (!matchesRelease) return null
         if (release.sizeBytes > 0L && outFile.length() != release.sizeBytes) return null
-        if (!isValidApk(context, outFile)) {
-            outFile.delete()
+        val identity = readApkIdentity(context, outFile)
+        val wrongPackage = identity == null || identity.packageName != context.packageName
+        val tooOld = identity != null && release.versionCode != null && identity.versionCode < release.versionCode
+        if (wrongPackage || tooOld || !isValidApk(context, outFile)) {
+            clearCache(dir)
             return null
         }
         return outFile
     }
 
-    fun launchInstall(context: Context, apkFile: File): Boolean = runCatching {
-        if (!apkFile.exists()) return false
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile,
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    /** Null when the installer was launched; otherwise a user-facing error message. */
+    fun launchInstall(context: Context, apkFile: File): String? {
+        validateInstall(context, apkFile)?.let { return it }
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            null
+        }.getOrElse {
+            "Could not open the installer. Allow 'Install unknown apps' for TunTun and try again."
         }
-        context.startActivity(installIntent)
-        true
-    }.getOrDefault(false)
+    }
 
     suspend fun checkForUpdate(context: Context): AppReleaseInfo? = withContext(Dispatchers.IO) {
         runCatching {
@@ -131,7 +191,14 @@ object OneCoreAppUpdater {
             if (apkAsset == null) return@runCatching null
             val updatedIso = apkAsset.optString("updated_at").ifBlank { json.optString("published_at") }
             val publishedMs = runCatching { Instant.parse(updatedIso).toEpochMilli() }.getOrDefault(0L)
-            if (publishedMs <= installedAtMs + 60_000L) {
+            val notes = json.optString("body").trim()
+            val declaredCode = VERSION_CODE_LINE.find(notes)?.groupValues?.getOrNull(1)?.toLongOrNull()
+            val installedCode = installedVersionCode(context)
+            if (declaredCode != null && declaredCode <= installedCode) {
+                clearCache(updatesDir(context))
+                return@runCatching null
+            }
+            if (declaredCode == null && publishedMs <= installedAtMs + 60_000L) {
                 clearCache(updatesDir(context))
                 return@runCatching null
             }
@@ -139,10 +206,11 @@ object OneCoreAppUpdater {
             if (downloadUrl.isBlank()) return@runCatching null
             AppReleaseInfo(
                 title = json.optString("name").ifBlank { "TunTun Update" },
-                notes = json.optString("body").trim(),
+                notes = notes,
                 downloadUrl = downloadUrl,
                 publishedAtMs = publishedMs,
                 sizeBytes = apkAsset.optLong("size", 0L),
+                versionCode = declaredCode,
             )
         }.getOrNull()
     }
@@ -173,7 +241,7 @@ object OneCoreAppUpdater {
             }
 
             val existingBytes = if (partFile.exists()) partFile.length() else 0L
-            if (release.sizeBytes > 0L && existingBytes == release.sizeBytes && isValidApk(context, partFile)) {
+            if (release.sizeBytes > 0L && existingBytes == release.sizeBytes && isExpectedBuild(context, partFile, release)) {
                 if (outFile.exists()) outFile.delete()
                 if (partFile.renameTo(outFile)) {
                     writeMeta(dir, release, complete = true)
@@ -194,7 +262,7 @@ object OneCoreAppUpdater {
                 }
             }
             val code = conn.responseCode
-            if (code == 416 && partFile.exists() && isValidApk(context, partFile)) {
+            if (code == 416 && partFile.exists() && isExpectedBuild(context, partFile, release)) {
                 if (outFile.exists()) outFile.delete()
                 if (partFile.renameTo(outFile)) {
                     writeMeta(dir, release, complete = true)
@@ -235,8 +303,8 @@ object OneCoreAppUpdater {
             if (release.sizeBytes > 0L && partFile.length() != release.sizeBytes) {
                 return@runCatching null
             }
-            if (!isValidApk(context, partFile)) {
-                partFile.delete()
+            if (!isExpectedBuild(context, partFile, release)) {
+                clearCache(dir)
                 return@runCatching null
             }
             if (outFile.exists()) outFile.delete()

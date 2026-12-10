@@ -67,7 +67,17 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           SHORT_SHA=$(git rev-parse --short HEAD)
           CHANGELOG=$(git log -n 5 --pretty=format:"- %s (%h)")
-          NOTES=$(printf "Latest build (%s)\n%s" "$SHORT_SHA" "$CHANGELOG")
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          [ -n "$AAPT" ] || AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          BADGING=$("$AAPT" dump badging "$APK")
+          PKG=$(printf '%s' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          VCODE=$(printf '%s' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          echo "APK package=$PKG versionCode=$VCODE"
+          if [ "$PKG" != "ai.tuntun.app" ]; then
+            echo "::error::Refusing to publish APK with package '$PKG' (expected ai.tuntun.app)"
+            exit 1
+          fi
+          NOTES=$(printf "Latest build (%s)\nversionCode: %s\n%s" "$SHORT_SHA" "$VCODE" "$CHANGELOG")
           TARGET_REPO="ravipacharpro-jpg/TunTun"
           if gh release view latest --repo "$TARGET_REPO" >/dev/null 2>&1; then
             gh release edit latest --repo "$TARGET_REPO" --title "TunTun Latest ($SHORT_SHA)" --notes "$NOTES"
@@ -83,7 +93,17 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           SHORT_SHA=$(git rev-parse --short HEAD)
           CHANGELOG=$(git log -n 5 --pretty=format:"- %s (%h)")
-          NOTES=$(printf "Preview build (%s)\n%s" "$SHORT_SHA" "$CHANGELOG")
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          [ -n "$AAPT" ] || AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          BADGING=$("$AAPT" dump badging "$APK")
+          PKG=$(printf '%s' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          VCODE=$(printf '%s' "$BADGING" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          echo "APK package=$PKG versionCode=$VCODE"
+          if [ "$PKG" != "ai.tuntun.app" ]; then
+            echo "::error::Refusing to publish APK with package '$PKG' (expected ai.tuntun.app)"
+            exit 1
+          fi
+          NOTES=$(printf "Preview build (%s)\nversionCode: %s\n%s" "$SHORT_SHA" "$VCODE" "$CHANGELOG")
           if gh release view preview >/dev/null 2>&1; then
             gh release edit preview --title "TunTun Preview ($SHORT_SHA)" --notes "$NOTES"
             gh release upload preview "$APK" --clobber

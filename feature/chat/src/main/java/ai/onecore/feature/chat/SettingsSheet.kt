@@ -143,6 +143,12 @@ fun SettingsSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var category by remember(initialCategory) { mutableStateOf(initialCategory) }
+    // Old package ids that could still be installed next to the current TunTun build.
+    val legacyPackages = remember(context) {
+        listOf("ai.onecore.app", "ai.onecore.app.dev").filter { pkg ->
+            runCatching { context.packageManager.getPackageInfo(pkg, 0) }.isSuccess
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -344,6 +350,22 @@ fun SettingsSheet(
                                 }
                             },
                         )
+                        legacyPackages.forEach { pkg ->
+                            SettingsGroupRow(
+                                icon = Icons.Rounded.Delete,
+                                badgeColor = Color(0xFFFF9F0A),
+                                title = "Remove old copy",
+                                subtitle = "$pkg — uninstall to avoid a duplicate app icon",
+                                showChevron = false,
+                                onClick = {
+                                    val intent = Intent(
+                                        Intent.ACTION_DELETE,
+                                        Uri.parse("package:$pkg"),
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { context.startActivity(intent) }
+                                },
+                            )
+                        }
                     }
                 }
 

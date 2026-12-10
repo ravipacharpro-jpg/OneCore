@@ -69,12 +69,12 @@ internal fun AppUpdateDialog(
     }
 
     fun tryInstallCached(apkFile: File) {
-        val launched = OneCoreAppUpdater.launchInstall(context, apkFile)
+        val error = OneCoreAppUpdater.launchInstall(context, apkFile)
         onDownloadPctChange(null)
-        if (launched) {
+        if (error == null) {
             onDismiss()
         } else {
-            downloadError = "Could not launch installer. Check app install permission."
+            downloadError = error
         }
     }
 

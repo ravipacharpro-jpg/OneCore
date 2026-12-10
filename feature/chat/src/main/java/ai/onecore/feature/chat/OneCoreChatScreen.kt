@@ -1695,8 +1695,10 @@ fun OneCoreChatScreen(
                                     ) {
                                         showUpdateDialog = true
                                     } else {
-                                        val launched = OneCoreAppUpdater.launchInstall(context, readyFile)
-                                        if (!launched) showUpdateDialog = true
+                                        val error = OneCoreAppUpdater.launchInstall(context, readyFile)
+                                        if (error != null) {
+                                            showToast(error)
+                                        }
                                     }
                                 } else {
                                     showUpdateDialog = true
