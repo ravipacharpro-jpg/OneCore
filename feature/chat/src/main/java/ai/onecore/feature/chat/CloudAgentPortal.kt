@@ -174,7 +174,8 @@ internal suspend fun installBridgeCli(
         return@withContext false
     }
     onProgress(0.08f, "Starting bridge...")
-    if (!bridgeAuth.ensureStarted()) {
+    bridgeAuth.ensureStarted()
+    if (bridgeGet(bridgeAuth, "/api/health") == null) {
         onProgress(0f, "Bridge is offline. Try Restart Bridge in Settings.")
         return@withContext false
     }
