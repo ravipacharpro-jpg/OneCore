@@ -26,11 +26,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class AgentKind(val id: String, val displayName: String, val subtitle: String) {
     OPENCODE("opencode", "OpenCode", "Multi-provider coding agent"),
-    AI_STUDIO("ai_studio", "AI Studio", "Google Gemini API Studio"),
     CODEX("codex", "Codex", "OpenAI Codex App-Server agent"),
     ANTIGRAVITY("antigravity", "Antigravity", "Google AGY Hub coding agent"),
-    DEEPSEEK("deepseek", "DeepSeek", "Cloud DeepSeek with TunTun tools"),
-    GEMINI_WEB("gemini_web", "Gemini", "Cloud Gemini + Live Voice & TunTun tools"),
     CUSTOM("custom", "Custom Agent", "Dynamic provisioned agent"),
 }
 
@@ -842,11 +839,8 @@ class OneCoreOrchestrator(
     private val bridge: BridgeProcessManager? = null,
     adapters: List<AgentAdapter> = listOf(
         OpenCodeAdapter(bridge),
-        AiStudioAdapter(bridge),
         CodexAdapter(bridge),
         AntigravityAdapter(bridge),
-        DeepSeekAdapter(bridge),
-        GeminiWebAdapter(bridge),
     ),
 ) {
     companion object {

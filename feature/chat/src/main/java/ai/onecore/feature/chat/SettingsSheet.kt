@@ -204,7 +204,7 @@ fun SettingsSheet(
                             icon = Icons.Rounded.SmartToy,
                             badgeColor = Color(0xFF5CE09A),
                             title = "AI Agents",
-                            subtitle = "Active: ${activeAgent.displayName} · AI Studio, Codex, Antigravity",
+                            subtitle = "Active: ${activeAgent.displayName} · OpenCode, Codex, Antigravity",
                             onClick = { category = "agents" },
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(start = 52.dp))
@@ -1652,11 +1652,10 @@ private fun AiAgentsSection(
 
     var loading by remember { mutableStateOf(true) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
-
-    var activeCloudPortal by remember { mutableStateOf<Pair<AgentKind, String>?>(null) }
     var accountStoreTick by remember { mutableStateOf(0) }
 
     var agyEmail by remember { mutableStateOf("") }
+    var codexInstalled by remember { mutableStateOf(false) }
 
     suspend fun refreshStatus() {
         loading = true
@@ -1670,6 +1669,15 @@ private fun AiAgentsSection(
                 val json = JSONObject(readBridgeBody(conn))
                 agyEmail = json.optString("activeEmail", "")
             }
+            runCatching {
+                val conn = (URL("${BridgeProcessManager.BASE_URL}/api/codex/status").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                    bridgeAuth.applyAuth(this)
+                }
+                val json = JSONObject(readBridgeBody(conn))
+                codexInstalled = json.optBoolean("installed", false)
+            }
         }
         loading = false
     }
@@ -1679,11 +1687,8 @@ private fun AiAgentsSection(
     }
 
     val openCodeInstalled = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state is ModuleInstallState.Installed
-    val geminiConnected = manifest.providers.any { it.provider.equals("gemini", ignoreCase = true) && it.isConnected }
     val openAiConnected = manifest.providers.any { it.provider.equals("openai", ignoreCase = true) && it.isConnected }
 
-    val aiStudioAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "ai_studio") }
-    val aiStudioActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "ai_studio") }
     val codexAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "codex") }
     val codexActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "codex") }
     val agyAccounts = remember(accountStoreTick, agyEmail) {
@@ -1696,21 +1701,6 @@ private fun AiAgentsSection(
     val agyActive = remember(accountStoreTick, agyEmail) {
         CloudAgentAccountStore.activeAccount(context, "antigravity").ifBlank { agyEmail }
     }
-    val deepSeekAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "deepseek") }
-    val deepSeekActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "deepseek") }
-    val geminiWebAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "gemini_web") }
-    val geminiWebActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "gemini_web") }
-
-    activeCloudPortal?.let { (portalKind, portalUrl) ->
-        CloudAgentWebDialog(
-            kind = portalKind,
-            initialUrl = portalUrl,
-            onDismiss = {
-                activeCloudPortal = null
-                accountStoreTick++
-            },
-        )
-    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1718,7 +1708,7 @@ private fun AiAgentsSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = if (loading) "Syncing cloud accounts..." else "Cloud UIs use TunTun theme colors + in-chat ads.",
+            text = if (loading) "Checking local bridge status..." else "1-click browser Sign-In synced to TunTun native chat.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f),
@@ -1753,51 +1743,14 @@ private fun AiAgentsSection(
     )
 
     AgentIntegrationCard(
-        icon = Icons.Rounded.Cloud,
-        title = "Google AI Studio",
-        subtitle = "Cloud AI Studio UI in TunTun theme + multi-account Google Sign-In",
-        statusText = when {
-            aiStudioActive.isNotBlank() -> aiStudioActive
-            geminiConnected -> "API Key Connected"
-            else -> "Cloud Ready"
-        },
-        statusPositive = aiStudioActive.isNotBlank() || geminiConnected,
-        isSelected = activeAgent == AgentKind.AI_STUDIO,
-        accounts = aiStudioAccounts,
-        activeAccount = aiStudioActive,
-        onSwitchAccount = { acct ->
-            CloudAgentAccountStore.switchAccount(context, "ai_studio", acct)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
-        },
-        onAddAccount = {
-            val label = "Google Account ${aiStudioAccounts.size + 1}"
-            CloudAgentAccountStore.addOrSelectAccount(context, "ai_studio", label)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
-        },
-        primaryLabel = "Open Cloud UI",
-        primaryEnabled = true,
-        onPrimaryClick = { activeCloudPortal = AgentKind.AI_STUDIO to cloudUrlForAgent(AgentKind.AI_STUDIO) },
-        secondaryLabel = "Sign in with Google",
-        onSecondaryClick = {
-            launchDirectBrowserSignIn(context, AgentKind.AI_STUDIO)
-            accountStoreTick++
-        },
-        tertiaryLabel = if (geminiConnected) "API Key ✓" else "Use in Chat (API Key)",
-        onTertiaryClick = {
-            if (geminiConnected) onSelectAgent(AgentKind.AI_STUDIO) else onRequestToken("gemini")
-        },
-    )
-
-    AgentIntegrationCard(
         icon = Icons.Rounded.Code,
         title = "OpenAI Codex",
-        subtitle = "Cloud Codex UI in TunTun theme + multi-account Google Sign-In",
+        subtitle = "Native TunTun chat via Codex local bridge (/api/codex) with 1-click Sign-In",
         statusText = when {
             codexActive.isNotBlank() -> codexActive
             openAiConnected -> "API Key Connected"
-            else -> "Cloud Ready"
+            codexInstalled -> "Bridge Ready"
+            else -> "Sign in Required"
         },
         statusPositive = codexActive.isNotBlank() || openAiConnected,
         isSelected = activeAgent == AgentKind.CODEX,
@@ -1814,25 +1767,21 @@ private fun AiAgentsSection(
             accountStoreTick++
             launchDirectBrowserSignIn(context, AgentKind.CODEX)
         },
-        primaryLabel = "Open Cloud UI",
-        primaryEnabled = true,
-        onPrimaryClick = { activeCloudPortal = AgentKind.CODEX to cloudUrlForAgent(AgentKind.CODEX) },
-        secondaryLabel = "Sign in with Google",
+        primaryLabel = if (activeAgent == AgentKind.CODEX) "Active in Chat" else "Use Codex",
+        primaryEnabled = activeAgent != AgentKind.CODEX,
+        onPrimaryClick = { onSelectAgent(AgentKind.CODEX) },
+        secondaryLabel = "Sign in",
         onSecondaryClick = {
             launchDirectBrowserSignIn(context, AgentKind.CODEX)
             accountStoreTick++
-        },
-        tertiaryLabel = if (openAiConnected) "Use in Chat" else "OpenAI API Key",
-        onTertiaryClick = {
-            if (openAiConnected) onSelectAgent(AgentKind.CODEX) else onRequestToken("openai")
         },
     )
 
     AgentIntegrationCard(
         icon = Icons.Rounded.Hub,
         title = "Google Antigravity",
-        subtitle = "Cloud Antigravity UI in TunTun theme + multi-account Google Sign-In",
-        statusText = if (agyActive.isNotBlank()) agyActive else "Cloud Ready",
+        subtitle = "Native TunTun chat via AGY Hub (port ${BridgeProcessManager.HUB_PORT}) with 1-click Gmail Sign-In",
+        statusText = if (agyActive.isNotBlank()) agyActive else "Sign in Required",
         statusPositive = agyActive.isNotBlank(),
         isSelected = activeAgent == AgentKind.ANTIGRAVITY,
         accounts = agyAccounts,
@@ -1848,80 +1797,14 @@ private fun AiAgentsSection(
             accountStoreTick++
             launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY)
         },
-        primaryLabel = "Open Cloud UI",
-        primaryEnabled = true,
-        onPrimaryClick = { activeCloudPortal = AgentKind.ANTIGRAVITY to cloudUrlForAgent(AgentKind.ANTIGRAVITY) },
-        secondaryLabel = "Sign in with Google",
+        primaryLabel = if (activeAgent == AgentKind.ANTIGRAVITY) "Active in Chat" else "Use Antigravity",
+        primaryEnabled = activeAgent != AgentKind.ANTIGRAVITY,
+        onPrimaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
+        secondaryLabel = "Sign in",
         onSecondaryClick = {
             launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY)
             accountStoreTick++
         },
-        tertiaryLabel = "Use in Chat",
-        onTertiaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
-    )
-
-    AgentIntegrationCard(
-        icon = Icons.Rounded.Cloud,
-        title = "DeepSeek",
-        subtitle = "Login-based DeepSeek Cloud UI in TunTun theme + ADB/Files/GitHub Tools",
-        statusText = if (deepSeekActive.isNotBlank()) deepSeekActive else "Login Ready",
-        statusPositive = deepSeekActive.isNotBlank(),
-        isSelected = activeAgent == AgentKind.DEEPSEEK,
-        accounts = deepSeekAccounts,
-        activeAccount = deepSeekActive,
-        onSwitchAccount = { acct ->
-            CloudAgentAccountStore.switchAccount(context, "deepseek", acct)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
-        },
-        onAddAccount = {
-            val label = "DeepSeek Account ${deepSeekAccounts.size + 1}"
-            CloudAgentAccountStore.addOrSelectAccount(context, "deepseek", label)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
-        },
-        primaryLabel = "Open Cloud UI",
-        primaryEnabled = true,
-        onPrimaryClick = { activeCloudPortal = AgentKind.DEEPSEEK to cloudUrlForAgent(AgentKind.DEEPSEEK) },
-        secondaryLabel = "Login / Multi-Account",
-        onSecondaryClick = {
-            launchDirectBrowserSignIn(context, AgentKind.DEEPSEEK)
-            accountStoreTick++
-        },
-        tertiaryLabel = "Use in Chat",
-        onTertiaryClick = { onSelectAgent(AgentKind.DEEPSEEK) },
-    )
-
-    AgentIntegrationCard(
-        icon = Icons.Rounded.VolumeUp,
-        title = "Gemini (Cloud & Live Voice)",
-        subtitle = "Login-based Gemini UI + Live Voice mic in TunTun theme + ADB/Files/GitHub Tools",
-        statusText = if (geminiWebActive.isNotBlank()) geminiWebActive else "Login & Voice Ready",
-        statusPositive = geminiWebActive.isNotBlank(),
-        isSelected = activeAgent == AgentKind.GEMINI_WEB,
-        accounts = geminiWebAccounts,
-        activeAccount = geminiWebActive,
-        onSwitchAccount = { acct ->
-            CloudAgentAccountStore.switchAccount(context, "gemini_web", acct)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
-        },
-        onAddAccount = {
-            val label = "Google Account ${geminiWebAccounts.size + 1}"
-            CloudAgentAccountStore.addOrSelectAccount(context, "gemini_web", label)
-            accountStoreTick++
-            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
-        },
-        primaryLabel = "Open Cloud UI",
-        primaryEnabled = true,
-        onPrimaryClick = { activeCloudPortal = AgentKind.GEMINI_WEB to cloudUrlForAgent(AgentKind.GEMINI_WEB) },
-        secondaryLabel = "Sign in with Google",
-        onSecondaryClick = {
-            launchDirectBrowserSignIn(context, AgentKind.GEMINI_WEB)
-            accountStoreTick++
-        },
-        tertiaryLabel = "Use in Chat",
-        onTertiaryClick = { onSelectAgent(AgentKind.GEMINI_WEB) },
     )
 
     AgentIntegrationCard(

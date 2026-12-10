@@ -1254,32 +1254,19 @@ fun OneCoreChatScreen(
                     val openCodeState = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state
                         ?: ModuleInstallState.NotInstalled
                     val coreReady = openCodeState is ModuleInstallState.Installed
-                    var cloudPortalInChat by remember { mutableStateOf<AgentKind?>(null) }
                     var cloudAcctTick by remember { mutableStateOf(0) }
-                    val isCloudSignedIn = remember(activeAgent, cloudAcctTick) {
-                        activeAgent.isCloudAgent() &&
+                    val isBridgeAgentSignedIn = remember(activeAgent, cloudAcctTick) {
+                        activeAgent.supportsLocalBridgeOAuth() &&
                             CloudAgentAccountStore.listAccounts(context, activeAgent.name.lowercase()).isNotEmpty()
-                    }
-                    cloudPortalInChat?.let { portalAgent ->
-                        CloudAgentWebDialog(
-                            kind = portalAgent,
-                            initialUrl = cloudUrlForAgent(portalAgent),
-                            adUnitId = admobNativeUnitId.ifBlank { "211784580" },
-                            onDismiss = {
-                                cloudPortalInChat = null
-                                cloudAcctTick++
-                            },
-                        )
                     }
                     EmptyWorkspaceState(
                         activeAgent = activeAgent,
                         activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
-                        isCloudSignedIn = isCloudSignedIn,
+                        isCloudSignedIn = isBridgeAgentSignedIn,
                         onDirectSignIn = {
                             launchDirectBrowserSignIn(context, activeAgent)
                             cloudAcctTick++
                         },
-                        onOpenCloudUi = { cloudPortalInChat = activeAgent },
                         showSetupBanner = !coreReady,
                         linuxState = linuxState,
                         openCodeState = openCodeState,
@@ -2636,7 +2623,6 @@ private fun EmptyWorkspaceState(
     activeAgentName: String = AgentKind.OPENCODE.displayName,
     isCloudSignedIn: Boolean = false,
     onDirectSignIn: () -> Unit = {},
-    onOpenCloudUi: () -> Unit = {},
     showSetupBanner: Boolean,
     linuxState: ModuleInstallState,
     openCodeState: ModuleInstallState,
@@ -2680,7 +2666,7 @@ private fun EmptyWorkspaceState(
         )
         Spacer(modifier = Modifier.height(22.dp))
 
-        if (activeAgent.isCloudAgent()) {
+        if (activeAgent.supportsLocalBridgeOAuth()) {
             Surface(
                 shape = OneCoreTokens.Radii.Card,
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2693,7 +2679,7 @@ private fun EmptyWorkspaceState(
                 ) {
                     Text(
                         text = if (isCloudSignedIn) {
-                            "$activeAgentName Cloud Ready"
+                            "$activeAgentName Connected"
                         } else {
                             "Sign in to $activeAgentName"
                         },
@@ -2702,9 +2688,9 @@ private fun EmptyWorkspaceState(
                     )
                     Text(
                         text = if (isCloudSignedIn) {
-                            "Open $activeAgentName Cloud UI with TunTun theme, Device Tools & Start.io ads, or switch Gmail."
+                            "Ready in TunTun native chat with phone files, ADB & GitHub. Or switch account in browser."
                         } else {
-                            "Tap below to open your browser and pick your Gmail account in 1 tap (no password typing)."
+                            "Tap Sign in to open Chrome, pick your account in 1 tap, and return directly to TunTun."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2717,17 +2703,11 @@ private fun EmptyWorkspaceState(
                             Text("Sign in", maxLines = 1)
                         }
                     } else {
-                        androidx.compose.material3.Button(
-                            onClick = onOpenCloudUi,
+                        OutlinedButton(
+                            onClick = onDirectSignIn,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Open $activeAgentName", maxLines = 1)
-                        }
-                        TextButton(
-                            onClick = onDirectSignIn,
-                            modifier = Modifier.align(Alignment.End),
-                        ) {
-                            Text("Switch Account")
+                            Text("Switch Account", maxLines = 1)
                         }
                     }
                 }
