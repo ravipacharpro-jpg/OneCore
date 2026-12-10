@@ -20,6 +20,7 @@ data class ChatSessionSummary(
     val customAgentId: String? = null,
     val remoteSessionId: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    val pinned: Boolean = false,
 )
 
 class ChatHistoryRepository(context: Context) {
@@ -126,13 +127,37 @@ class ChatHistoryRepository(context: Context) {
                 customAgentId = customAgentId,
                 remoteSessionId = remoteSessionId ?: current.getOrNull(existingIdx)?.remoteSessionId,
                 updatedAtMs = System.currentTimeMillis(),
+                pinned = current.getOrNull(existingIdx)?.pinned ?: false,
             )
             if (existingIdx >= 0) current[existingIdx] = updated else current.add(0, updated)
-            val sorted = current.sortedByDescending { it.updatedAtMs }.take(200)
+            val sorted = sortSessions(current).take(200)
             writeIndex(sorted)
             _sessions.value = sorted
         }
     }
+
+    suspend fun renameSession(sessionId: String, title: String) = withContext(Dispatchers.IO) {
+        val clean = title.trim().take(80)
+        if (clean.isEmpty()) return@withContext
+        mutex.withLock {
+            val updated = _sessions.value.map { if (it.id == sessionId) it.copy(title = clean) else it }
+            val sorted = sortSessions(updated).take(200)
+            writeIndex(sorted)
+            _sessions.value = sorted
+        }
+    }
+
+    suspend fun setPinned(sessionId: String, pinned: Boolean) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val updated = _sessions.value.map { if (it.id == sessionId) it.copy(pinned = pinned) else it }
+            val sorted = sortSessions(updated).take(200)
+            writeIndex(sorted)
+            _sessions.value = sorted
+        }
+    }
+
+    private fun sortSessions(list: List<ChatSessionSummary>): List<ChatSessionSummary> =
+        list.sortedWith(compareByDescending<ChatSessionSummary> { it.pinned }.thenByDescending { it.updatedAtMs })
 
     suspend fun findRelevantSnippets(
         query: String,
@@ -211,6 +236,7 @@ class ChatHistoryRepository(context: Context) {
                             customAgentId = o.optString("customAgentId").ifBlank { null },
                             remoteSessionId = o.optString("remoteSessionId").ifBlank { null },
                             updatedAtMs = o.optLong("updatedAtMs", 0L),
+                            pinned = o.optBoolean("pinned", false),
                         )
                     )
                 }
@@ -229,6 +255,7 @@ class ChatHistoryRepository(context: Context) {
                     .put("customAgentId", s.customAgentId ?: "")
                     .put("remoteSessionId", s.remoteSessionId ?: "")
                     .put("updatedAtMs", s.updatedAtMs)
+                    .put("pinned", s.pinned)
             )
         }
         writeAtomic(indexFile, arr.toString())

@@ -76,6 +76,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -126,7 +128,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -209,6 +213,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import java.io.File
 
 private data class AttachedUpload(
@@ -423,6 +428,11 @@ fun OneCoreChatScreen(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var showSettingsSheet by remember { mutableStateOf(false) }
     var settingsInitialCategory by remember { mutableStateOf<String?>(null) }
+    var sessionMenuId by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<ChatSessionSummary?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var contextUsage by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var showContextDialog by remember { mutableStateOf(false) }
     var showSetupSheet by remember { mutableStateOf(false) }
     var showObscuraSheet by remember { mutableStateOf(false) }
     var showGitHubSignIn by remember { mutableStateOf(false) }
@@ -892,8 +902,11 @@ fun OneCoreChatScreen(
 
     val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
     LaunchedEffect(imeBottomPx) {
-        if (imeBottomPx > 0 && messages.isNotEmpty() && !listState.isScrollInProgress) {
-            listState.scrollToItem(messages.size - 1, 100_000)
+        // Keyboard opening shrinks the list viewport. Force the newest content above the IME,
+        // even if a scroll was in progress, so the reply never sits under the keyboard.
+        if (imeBottomPx > 0) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) listState.scrollToItem(total - 1, 100_000)
         }
     }
 
@@ -910,14 +923,15 @@ fun OneCoreChatScreen(
         }
     }
 
-    LaunchedEffect(displayedStreamText.length / 20, liveSteps.size, isRunning) {
-        if (isRunning && !listState.isScrollInProgress) {
-            val info = listState.layoutInfo
-            val total = info.totalItemsCount
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            if (total > 0 && lastVisible >= (total - 2).coerceAtLeast(0)) {
-                listState.scrollToItem(total - 1, 100_000)
-            }
+    LaunchedEffect(messages.size, displayedStreamText.length / 8, liveSteps.size, isRunning) {
+        if (!isRunning) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val total = info.totalItemsCount
+        if (total == 0) return@LaunchedEffect
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+        // Follow the stream only while the user is at/near the bottom, so manual scroll-up wins.
+        if (total <= 2 || lastVisible >= (total - 2).coerceAtLeast(0)) {
+            listState.scrollToItem(total - 1, 100_000)
         }
     }
 
@@ -1366,6 +1380,16 @@ fun OneCoreChatScreen(
         } ?: emptyList()
     }
 
+    // Refresh the context meter when a run finishes (or when the remote session changes).
+    LaunchedEffect(chatRemoteSessionId, isRunning) {
+        val sid = chatRemoteSessionId
+        if (sid.isNullOrBlank()) {
+            contextUsage = null
+        } else if (!isRunning) {
+            contextUsage = runCatching { orchestrator.sessionUsage(sid) }.getOrNull()
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -1506,22 +1530,78 @@ fun OneCoreChatScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     },
-                                    icon = { Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null) },
+                                    icon = {
+                                        Icon(
+                                            if (session.pinned) Icons.Rounded.PushPin else Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = null,
+                                        )
+                                    },
                                     selected = session.id == currentSessionId && messages.isNotEmpty(),
                                     onClick = {
                                         openSavedSession(session)
                                         scope.launch { drawerState.close() }
                                     },
                                     badge = {
-                                        IconButton(
-                                            onClick = { scope.launch { resolvedHistoryRepo.deleteSession(session.id) } },
-                                            modifier = Modifier.size(28.dp),
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Close,
-                                                contentDescription = "Delete chat",
-                                                modifier = Modifier.size(16.dp),
-                                            )
+                                        Box {
+                                            IconButton(
+                                                onClick = { sessionMenuId = session.id },
+                                                modifier = Modifier.size(28.dp),
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.MoreVert,
+                                                    contentDescription = "Chat options",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                            DropdownMenu(
+                                                expanded = sessionMenuId == session.id,
+                                                onDismissRequest = { sessionMenuId = null },
+                                            ) {
+                                                DropdownMenuItem(
+                                                    text = { Text(if (session.pinned) "Unpin" else "Pin to top") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.PushPin,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sessionMenuId = null
+                                                        scope.launch { resolvedHistoryRepo.setPinned(session.id, !session.pinned) }
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Rename") },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.Edit,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sessionMenuId = null
+                                                        renameTarget = session
+                                                        renameDraft = session.title
+                                                    },
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            Icons.Rounded.Close,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.error,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        sessionMenuId = null
+                                                        scope.launch { resolvedHistoryRepo.deleteSession(session.id) }
+                                                    },
+                                                )
+                                            }
                                         }
                                     },
                                     colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
@@ -1557,6 +1637,8 @@ fun OneCoreChatScreen(
                         reasoningLevel = reasoningLevel,
                         agentMode = agentMode,
                         isOnline = isOnline,
+                        contextUsage = contextUsage,
+                        onContextClick = { showContextDialog = true },
                         onToggleAgentMode = {
                             agentMode = if (agentMode == "build") "plan" else "build"
                             uiPrefs.edit().putString("agent_mode", agentMode).apply()
@@ -2140,6 +2222,68 @@ fun OneCoreChatScreen(
         }
     }
 
+    if (showContextDialog) {
+        val usage = contextUsage
+        AlertDialog(
+            onDismissRequest = { showContextDialog = false },
+            title = { Text("Context usage") },
+            text = {
+                Text(
+                    if (usage == null || usage.second <= 0) {
+                        "Usage is not available yet. Send a message first."
+                    } else {
+                        val pct = ((usage.first.toDouble() / usage.second) * 100).roundToInt()
+                        "${usage.first} of ${usage.second} tokens used ($pct%).\n\n" +
+                            "Compacting summarises older turns so the model keeps working without hitting the limit."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isRunning && !chatRemoteSessionId.isNullOrBlank(),
+                    onClick = {
+                        showContextDialog = false
+                        input = TextFieldValue("/compact")
+                        sendCurrentMessage()
+                    },
+                ) { Text("Compact now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showContextDialog = false }) { Text("Close") }
+            },
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename chat") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text("Title") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val title = renameDraft.trim()
+                        if (title.isNotEmpty()) {
+                            scope.launch { resolvedHistoryRepo.renameSession(target.id, title) }
+                        }
+                        renameTarget = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     if (showSettingsSheet) {
         SettingsSheet(
             activeAgent = activeAgent,
@@ -2545,6 +2689,8 @@ private fun OneCoreTopBar(
     reasoningLevel: String,
     agentMode: String,
     isOnline: Boolean,
+    contextUsage: Pair<Int, Int>? = null,
+    onContextClick: () -> Unit = {},
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
     onOpenModels: () -> Unit,
@@ -2609,6 +2755,31 @@ private fun OneCoreTopBar(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+                contextUsage?.let { (used, total) ->
+                    if (total > 0) {
+                        val pct = ((used.toDouble() / total) * 100).roundToInt().coerceIn(0, 100)
+                        val warn = pct >= 80
+                        Surface(
+                            onClick = onContextClick,
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = if (warn) MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                            else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(
+                                1.dp,
+                                if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier.padding(start = 4.dp),
+                        ) {
+                            Text(
+                                text = "$pct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (warn) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            )
+                        }
                     }
                 }
                 if (!isOnline) {
@@ -3100,6 +3271,7 @@ private fun RunErrorCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageBubble(
     msg: ChatMessage,
@@ -3261,10 +3433,10 @@ private fun MessageBubble(
                 }
             }
         }
-        Row(
+        FlowRow(
             modifier = Modifier.padding(top = 4.dp, start = 4.dp, end = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             if (msg.isUser) {
                 AnimatedVisibility(visible = showUserActions && onEdit != null) {
@@ -3524,6 +3696,7 @@ private fun EmptyWorkspaceState(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
