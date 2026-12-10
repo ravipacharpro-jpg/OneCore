@@ -175,6 +175,11 @@ func (m *Manager) command(ctx context.Context, bin string, args ...string) (*exe
 		if _, err := os.Stat(loader); err != nil {
 			return nil, fmt.Errorf("opencode needs glibc, but the app's glibc runtime is missing (%s): reopen the app to restore it", loader)
 		}
+		// A Linux-env module update rewrites the prefix without keeping the exec bit, which
+		// makes execve fail with EACCES (seen as "fork/exec ...ld-linux...: permission denied").
+		// Repair it every time instead of relying on the Android-side unpack step.
+		_ = os.Chmod(loader, 0o755)
+		_ = os.Chmod(bin, 0o755)
 		cmd = exec.CommandContext(ctx, loader, append([]string{"--library-path", lib, bin}, args...)...)
 	} else {
 		cmd = exec.CommandContext(ctx, bin, args...)
@@ -373,6 +378,9 @@ func (m *Manager) start() error {
 	}
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
+		if fi, statErr := os.Stat(bin); statErr == nil {
+			m.addLog(fmt.Sprintf("opencode binary %s mode=%v", bin, fi.Mode()))
+		}
 		return fmt.Errorf("starting opencode: %w", err)
 	}
 	exited := make(chan struct{})
