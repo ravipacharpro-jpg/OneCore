@@ -1256,6 +1256,7 @@ fun OneCoreChatScreen(
                     val coreReady = openCodeState is ModuleInstallState.Installed
                     var bridgeAuthStatus by remember(activeAgent) { mutableStateOf(BridgeAuthStatus()) }
                     var signInBusy by remember(activeAgent) { mutableStateOf(false) }
+                    var installProgress by remember(activeAgent) { mutableStateOf(0f) }
                     var signInStatusText by remember(activeAgent) { mutableStateOf("") }
                     var resumeTick by remember { mutableStateOf(0) }
                     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1278,11 +1279,27 @@ fun OneCoreChatScreen(
                         activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
                         bridgeAuthStatus = bridgeAuthStatus,
                         signInBusy = signInBusy,
+                        installProgress = installProgress,
                         signInStatusText = signInStatusText,
+                        onInstallCli = {
+                            if (!signInBusy) {
+                                signInBusy = true
+                                installProgress = 0.05f
+                                signInStatusText = "Preparing ${activeAgent.displayName} CLI..."
+                                scope.launch {
+                                    installBridgeCli(context, activeAgent) { pct, msg ->
+                                        installProgress = pct
+                                        signInStatusText = msg
+                                    }
+                                    signInBusy = false
+                                    bridgeAuthStatus = fetchBridgeAuthStatus(context, activeAgent)
+                                }
+                            }
+                        },
                         onDirectSignIn = {
                             if (!signInBusy) {
                                 signInBusy = true
-                                signInStatusText = "Starting ${activeAgent.displayName}..."
+                                signInStatusText = "Starting ${activeAgent.displayName} Sign-In..."
                                 scope.launch {
                                     launchDirectBrowserSignIn(context, activeAgent) { msg ->
                                         signInStatusText = msg
@@ -2659,7 +2676,9 @@ private fun EmptyWorkspaceState(
     activeAgentName: String = AgentKind.OPENCODE.displayName,
     bridgeAuthStatus: BridgeAuthStatus = BridgeAuthStatus(),
     signInBusy: Boolean = false,
+    installProgress: Float = 0f,
     signInStatusText: String = "",
+    onInstallCli: () -> Unit = {},
     onDirectSignIn: () -> Unit = {},
     showSetupBanner: Boolean,
     linuxState: ModuleInstallState,
@@ -2689,10 +2708,10 @@ private fun EmptyWorkspaceState(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = if (bridgeAuthStatus.signedIn) {
-                            "$activeAgentName Signed In"
-                        } else {
-                            "Sign in to $activeAgentName"
+                        text = when {
+                            bridgeAuthStatus.signedIn -> "$activeAgentName Signed In"
+                            bridgeAuthStatus.cliInstalled -> "Sign in to $activeAgentName"
+                            else -> "Install $activeAgentName CLI"
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -2704,20 +2723,34 @@ private fun EmptyWorkspaceState(
                                 "Signed in as ${bridgeAuthStatus.accountEmail}. Type a message below to start."
                             bridgeAuthStatus.signedIn ->
                                 "Signed in and ready. Type a message below to start."
+                            bridgeAuthStatus.cliInstalled ->
+                                "CLI installed. Tap Sign in to open Chrome, pick your Gmail account in 1 tap, and return to TunTun."
                             else ->
-                                "Tap Sign in to open Chrome, select your Gmail account in 1 tap, and return to TunTun."
+                                "Install $activeAgentName CLI first to enable 1-click Sign in and native TunTun chat."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (signInBusy && installProgress > 0f && !bridgeAuthStatus.cliInstalled) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            progress = { installProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     androidx.compose.material3.Button(
-                        onClick = onDirectSignIn,
+                        onClick = {
+                            if (!bridgeAuthStatus.cliInstalled) onInstallCli() else onDirectSignIn()
+                        },
                         enabled = !signInBusy,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
                             text = when {
-                                signInBusy -> "Connecting..."
+                                signInBusy && !bridgeAuthStatus.cliInstalled ->
+                                    "Installing... ${(installProgress * 100).toInt()}%"
+                                signInBusy -> "Opening Chrome..."
+                                !bridgeAuthStatus.cliInstalled -> "Install $activeAgentName"
                                 bridgeAuthStatus.signedIn -> "Switch Account"
                                 else -> "Sign in"
                             },

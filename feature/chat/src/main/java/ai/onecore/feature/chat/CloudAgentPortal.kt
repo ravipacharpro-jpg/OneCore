@@ -160,10 +160,77 @@ internal suspend fun fetchBridgeAuthStatus(context: Context, kind: AgentKind): B
 }
 
 /**
+ * Installs Antigravity (`agy`) or Codex (`codex`) CLI via the Go bridge with live progress updates.
+ */
+internal suspend fun installBridgeCli(
+    context: Context,
+    kind: AgentKind,
+    onProgress: (Float, String) -> Unit,
+): Boolean = withContext(Dispatchers.IO) {
+    val bridgeAuth = BridgeProcessManager(context)
+    val bashBin = java.io.File(bridgeAuth.prefixDir, "bin/bash")
+    if (!bashBin.exists()) {
+        onProgress(0f, "Install Linux Environment first (Settings → Environment & Runtimes).")
+        return@withContext false
+    }
+    onProgress(0.08f, "Starting bridge...")
+    if (!bridgeAuth.ensureStarted()) {
+        onProgress(0f, "Bridge is offline. Try Restart Bridge in Settings.")
+        return@withContext false
+    }
+
+    val installPath = if (kind == AgentKind.ANTIGRAVITY) "/api/agy/cli/install" else "/api/codex/cli/install"
+    val jobPath = if (kind == AgentKind.ANTIGRAVITY) "/api/agy/cli" else "/api/codex/cli/job"
+    val checkPath = if (kind == AgentKind.ANTIGRAVITY) "/api/agy/cli" else "/api/codex/status"
+
+    onProgress(0.15f, "Starting ${kind.displayName} CLI installer...")
+    val startRes = bridgePost(bridgeAuth, installPath)
+    if (startRes == null) {
+        onProgress(0f, "Failed to reach bridge ($installPath).")
+        return@withContext false
+    }
+    if (startRes.optBoolean("success", true) == false && !startRes.optString("error").contains("already running", true)) {
+        onProgress(0f, startRes.optString("error").ifBlank { "Install failed to start" })
+        return@withContext false
+    }
+
+    var pct = 0.20f
+    repeat(180) {
+        delay(1000)
+        val jobResp = bridgeGet(bridgeAuth, jobPath)
+        val jobObj = jobResp?.optJSONObject("job")
+        val running = jobObj?.optBoolean("running", false) == true
+        val output = jobObj?.optString("output", "").orEmpty()
+        val lastLines = output.lines().filter { it.isNotBlank() }.takeLast(3).joinToString("\n")
+        val parsedPct = Regex("""(\d{1,3})%""").findAll(output).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        pct = if (parsedPct != null && parsedPct in 1..99) {
+            (parsedPct / 100f).coerceIn(0.15f, 0.96f)
+        } else {
+            (pct + 0.03f).coerceAtMost(0.92f)
+        }
+        onProgress(pct, lastLines.ifBlank { "Installing ${kind.displayName} CLI..." })
+
+        if (!running) {
+            val st = bridgeGet(bridgeAuth, checkPath)
+            val ok = st?.optBoolean("installed", false) == true
+            if (ok) {
+                onProgress(1f, "${kind.displayName} CLI installed!")
+                return@withContext true
+            }
+            val exitCode = if (jobObj?.has("exitCode") == true) jobObj.optInt("exitCode", 1) else 1
+            if (exitCode != 0) {
+                onProgress(0f, lastLines.ifBlank { "Install exited with code $exitCode" })
+                return@withContext false
+            }
+        }
+    }
+    false
+}
+
+/**
  * Runs AntiGem's exact 1-click browser OAuth flow via the local Go bridge:
- * 1. Ensures bridge + CLI (`agy` or `codex`) is installed
- * 2. Requests the real OAuth URL from Go bridge (/api/auth/start-login or /api/codex/rpc account/login/start)
- * 3. Opens Chrome Custom Tab so user picks Gmail in 1 tap -> "Login done" page -> returns logged-in to TunTun!
+ * Requests the real OAuth URL from Go bridge (/api/auth/start-login or /api/codex/rpc account/login/start)
+ * and opens Chrome Custom Tab so user picks Gmail in 1 tap -> "Login done" page -> returns logged-in to TunTun!
  */
 internal suspend fun launchDirectBrowserSignIn(
     context: Context,
@@ -174,19 +241,10 @@ internal suspend fun launchDirectBrowserSignIn(
     bridgeAuth.ensureStarted()
 
     if (kind == AgentKind.ANTIGRAVITY) {
-        val cli = bridgeGet(bridgeAuth, "/api/agy/cli")
-        if (cli?.optBoolean("installed", false) != true) {
-            onProgress("Preparing Antigravity runtime...")
-            bridgePost(bridgeAuth, "/api/agy/cli/install")
-            repeat(20) {
-                delay(1500)
-                if (bridgeGet(bridgeAuth, "/api/agy/cli")?.optBoolean("installed", false) == true) return@repeat
-            }
-        }
         onProgress("Starting Google Sign-In...")
         bridgePost(bridgeAuth, "/api/auth/start-login")
         var oauthUrl = ""
-        repeat(12) {
+        repeat(14) {
             delay(500)
             val u = bridgeGet(bridgeAuth, "/api/auth/login-url")?.optString("loginUrl", "").orEmpty()
             if (u.isNotBlank()) {
@@ -199,20 +257,11 @@ internal suspend fun launchDirectBrowserSignIn(
             openChromeCustomTab(context, oauthUrl)
             return@withContext true
         }
-        onProgress("Could not start Google OAuth yet. Ensure Linux Environment is installed and try again.")
+        onProgress("Could not start Google OAuth. Try Restart Bridge in Settings.")
         return@withContext false
     }
 
     if (kind == AgentKind.CODEX) {
-        val st = bridgeGet(bridgeAuth, "/api/codex/status")
-        if (st?.optBoolean("installed", false) != true) {
-            onProgress("Preparing OpenAI Codex runtime...")
-            bridgePost(bridgeAuth, "/api/codex/cli/install")
-            repeat(20) {
-                delay(1500)
-                if (bridgeGet(bridgeAuth, "/api/codex/status")?.optBoolean("installed", false) == true) return@repeat
-            }
-        }
         onProgress("Starting Codex OAuth...")
         bridgePost(bridgeAuth, "/api/codex/start")
         val rpcRes = bridgePost(
@@ -235,7 +284,7 @@ internal suspend fun launchDirectBrowserSignIn(
         val errMsg = rpcRes?.optString("error", "").orEmpty()
         onProgress(
             if (errMsg.isNotBlank()) "Codex login error: $errMsg"
-            else "Codex CLI not ready yet. Ensure Linux Environment is installed and try again.",
+            else "Could not start Codex login. Try Restart Bridge in Settings.",
         )
         return@withContext false
     }
