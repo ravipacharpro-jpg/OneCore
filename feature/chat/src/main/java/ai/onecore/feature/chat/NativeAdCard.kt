@@ -115,6 +115,8 @@ internal fun NativeAdCard(
 
     LaunchedEffect(adUnitId, promptKey, refreshTick) {
         if (adUnitId.isBlank()) return@LaunchedEffect
+        // Retry the banner as well after a NO FILL, otherwise one failure hides the ad forever.
+        bannerFailed = false
         runCatching {
             val nativeAd = StartAppNativeAd(context)
             val prefs = NativeAdPreferences().apply {
@@ -130,17 +132,22 @@ internal fun NativeAdCard(
                             loadedAd?.unregisterView()
                             loadedAd = first
                             useBannerFallback = false
+                            android.util.Log.i("OneCoreAds", "Native ad filled: ${first.title}")
                         } else {
+                            android.util.Log.w("OneCoreAds", "Native callback with no ads (NO FILL), trying banner")
                             useBannerFallback = true
                         }
                     }
 
                     override fun onFailedToReceiveAd(ad: Ad?) {
-                        android.util.Log.w("NativeAdCard", "Start.io native failed, falling back to banner: ${ad?.errorMessage}")
+                        android.util.Log.w("OneCoreAds", "Native NO FILL: ${ad?.errorMessage}")
                         useBannerFallback = true
                     }
                 },
             )
+        }.onFailure {
+            android.util.Log.e("OneCoreAds", "Native load request failed", it)
+            useBannerFallback = true
         }
     }
 
@@ -326,20 +333,21 @@ internal fun NativeAdCard(
                                             override fun onReceiveAd(view: View?) {
                                                 bannerReady = true
                                                 bannerFailed = false
+                                                android.util.Log.i("OneCoreAds", "Banner ad filled")
                                             }
 
                                             override fun onFailedToReceiveAd(view: View?) {
-                                                android.util.Log.w("NativeAdCard", "Start.io banner fallback failed")
+                                                android.util.Log.w("OneCoreAds", "Banner NO FILL (showing suggested card)")
                                                 bannerReady = false
                                                 bannerFailed = true
                                             }
 
                                             override fun onImpression(view: View?) {
-                                                android.util.Log.i("NativeAdCard", "Start.io banner impression recorded")
+                                                android.util.Log.i("OneCoreAds", "Banner impression recorded")
                                             }
 
                                             override fun onClick(view: View?) {
-                                                android.util.Log.i("NativeAdCard", "Start.io banner click recorded")
+                                                android.util.Log.i("OneCoreAds", "Banner click recorded")
                                             }
                                         },
                                     )

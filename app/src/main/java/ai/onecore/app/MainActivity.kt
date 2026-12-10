@@ -15,6 +15,7 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,8 +33,13 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         runCatching {
+            // Explicitly make sure test ads are off; leaving them on keeps the Start.io dashboard at 0.
+            StartAppSDK.setTestAdsEnabled(false)
             StartAppSDK.init(this, BuildConfig.STARTIO_APP_ID, false)
             StartAppAd.disableSplash()
+            Log.i("OneCoreAds", "Start.io initialized with appId=${BuildConfig.STARTIO_APP_ID}")
+        }.onFailure {
+            Log.e("OneCoreAds", "Start.io init failed (appId=${BuildConfig.STARTIO_APP_ID})", it)
         }
         enableEdgeToEdge()
         setContent {
