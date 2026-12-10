@@ -231,6 +231,135 @@ private fun truncateFileName(name: String, maxLen: Int = 22): String {
     }
 }
 
+/** One row of OpenCode's Ctrl+P command palette, mirrored inside the app menu. */
+private data class OpenCodePaletteAction(
+    val id: String,
+    val title: String,
+    val category: String,
+    val slash: String? = null,
+)
+
+/** Same actions OpenCode lists in its command palette, grouped the way OpenCode groups them. */
+private fun openCodePaletteActions(hasVariants: Boolean): List<OpenCodePaletteAction> = buildList {
+    add(OpenCodePaletteAction("session.list", "Switch session", "Session", "sessions"))
+    add(OpenCodePaletteAction("session.new", "New session", "Session", "new"))
+    add(OpenCodePaletteAction("session.clear", "Clear session", "Session", "clear"))
+    add(OpenCodePaletteAction("open.menu", "Open session or project", "Session", "open"))
+    add(OpenCodePaletteAction("model.list", "Switch model", "Agent", "models"))
+    add(OpenCodePaletteAction("agent.list", "Switch agent", "Agent", "agents"))
+    add(OpenCodePaletteAction("usage.show", "View usage", "Agent", "usage"))
+    add(OpenCodePaletteAction("mcp.list", "MCP servers", "Agent", "mcps"))
+    add(OpenCodePaletteAction("variant.cycle", "Variant cycle", "Agent"))
+    if (hasVariants) add(OpenCodePaletteAction("variant.list", "Switch model variant", "Agent", "variants"))
+    add(OpenCodePaletteAction("provider.connect", "Connect an integration", "Integration", "connect"))
+    add(OpenCodePaletteAction("opencode.settings", "Open settings", "System", "settings"))
+    add(OpenCodePaletteAction("opencode.status", "View status", "System", "status"))
+    add(OpenCodePaletteAction("opencode.update", "Update OpenCode", "System", "update"))
+    add(OpenCodePaletteAction("server.pair", "Pair device", "System", "pair"))
+    add(OpenCodePaletteAction("service.restart", "Restart service", "System", "restart"))
+    add(OpenCodePaletteAction("location.reload", "Reload configuration", "System", "reload"))
+    add(OpenCodePaletteAction("opencode.debug", "View debug info", "System", "debug"))
+    add(OpenCodePaletteAction("theme.switch", "Switch theme", "System", "themes"))
+    add(OpenCodePaletteAction("help.show", "Help", "System", "help"))
+    add(OpenCodePaletteAction("docs.open", "Open docs", "System"))
+    add(OpenCodePaletteAction("app.exit", "Exit the app", "System", "exit"))
+}
+
+/** Slash commands that open an app section instead of being sent to the engine. */
+private data class ClientSlashAction(
+    val triggers: List<String>,
+    val title: String,
+    val actionId: String,
+)
+
+private val ClientSlashActions = listOf(
+    ClientSlashAction(listOf("model", "models"), "Switch model", "model.list"),
+    ClientSlashAction(listOf("agent", "agents"), "Switch agent", "agent.list"),
+    ClientSlashAction(listOf("usage"), "View usage", "usage.show"),
+    ClientSlashAction(listOf("connect", "login", "auth"), "Connect an integration", "provider.connect"),
+    ClientSlashAction(listOf("reload"), "Reload configuration", "location.reload"),
+    ClientSlashAction(listOf("restart"), "Restart service", "service.restart"),
+    ClientSlashAction(listOf("sessions", "resume", "continue"), "Switch session", "session.list"),
+    ClientSlashAction(listOf("new"), "New session", "session.new"),
+    ClientSlashAction(listOf("clear"), "Clear session", "session.clear"),
+    ClientSlashAction(listOf("open", "projects", "project"), "Open session or project", "open.menu"),
+    ClientSlashAction(listOf("settings"), "Open settings", "opencode.settings"),
+    ClientSlashAction(listOf("status"), "View status", "opencode.status"),
+    ClientSlashAction(listOf("themes", "theme"), "Switch theme", "theme.switch"),
+    ClientSlashAction(listOf("variants", "variant", "thinking", "effort"), "Switch model variant", "variant.list"),
+    ClientSlashAction(listOf("help"), "Help", "help.show"),
+    ClientSlashAction(listOf("debug"), "View debug info", "opencode.debug"),
+    ClientSlashAction(listOf("exit", "quit", "q"), "Exit the app", "app.exit"),
+)
+
+private data class SlashSuggestion(
+    val trigger: String,
+    val aliases: List<String> = emptyList(),
+    val title: String,
+    val description: String = "",
+    val actionId: String? = null,
+) {
+    fun matches(query: String): Boolean {
+        if (query.isBlank()) return true
+        return (listOf(trigger) + aliases).any { it.contains(query, ignoreCase = true) } ||
+            title.contains(query, ignoreCase = true)
+    }
+}
+
+private val FallbackOpenCodeCommands = listOf(
+    OpenCodeCommand("init", "Create or update AGENTS.md"),
+    OpenCodeCommand("compact", "Compact the current session"),
+    OpenCodeCommand("share", "Share this session"),
+    OpenCodeCommand("undo", "Undo the last change"),
+    OpenCodeCommand("redo", "Redo the last undone change"),
+    OpenCodeCommand("review", "Review the current changes"),
+)
+
+/** Mirrors OpenCode's "/" menu: app actions first, then the engine's own commands. */
+private fun buildSlashSuggestions(serverCommands: List<OpenCodeCommand>): List<SlashSuggestion> {
+    val result = mutableListOf<SlashSuggestion>()
+    val seen = mutableSetOf<String>()
+    ClientSlashActions.forEach { action ->
+        val primary = action.triggers.first()
+        action.triggers.forEach { seen.add(it) }
+        result.add(
+            SlashSuggestion(
+                trigger = primary,
+                aliases = action.triggers.drop(1),
+                title = action.title,
+                actionId = action.actionId,
+            )
+        )
+    }
+    (serverCommands.ifEmpty { FallbackOpenCodeCommands }).forEach { command ->
+        if (seen.add(command.name)) {
+            result.add(
+                SlashSuggestion(
+                    trigger = command.name,
+                    title = command.description.ifBlank { "Run /${command.name}" },
+                    description = command.description,
+                )
+            )
+        }
+    }
+    return result
+}
+
+private fun clientSlashActionFor(name: String): ClientSlashAction? =
+    ClientSlashActions.firstOrNull { action -> action.triggers.any { it.equals(name, ignoreCase = true) } }
+
+/** Returns (name, arguments) for "/name args", or null when the text is not a slash command. */
+private fun parseSlashInput(text: String): Pair<String, String>? {
+    val trimmed = text.trim()
+    if (!trimmed.startsWith("/") || trimmed.contains('\n')) return null
+    val body = trimmed.removePrefix("/")
+    val separator = body.indexOfFirst { it.isWhitespace() }
+    val name = if (separator == -1) body else body.substring(0, separator)
+    if (name.isBlank()) return null
+    val args = if (separator == -1) "" else body.substring(separator + 1).trim()
+    return name to args
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OneCoreChatScreen(
@@ -852,6 +981,8 @@ fun OneCoreChatScreen(
         userImagePath: String? = null,
         bypassLimitedCheck: Boolean = false,
         alreadyAddedToChat: Boolean = false,
+        commandName: String? = null,
+        commandText: String = "",
     ) {
         if (promptToAgent.isEmpty()) return
         if (!bypassLimitedCheck && agentAccessMode == "limited") {
@@ -910,7 +1041,7 @@ fun OneCoreChatScreen(
                 val activeFlow = if (activeCustomAgent != null) {
                     customAgentManager.runPrompt(activeCustomAgent!!, effectivePrompt, selectedModel, agentMode) { vault.getToken(it) }
                 } else {
-                    orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId) { vault.getToken(it) }
+                    orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId, commandName = commandName, commandText = commandText) { vault.getToken(it) }
                 }
                 activeFlow.collect { event ->
                     when (event) {
@@ -996,9 +1127,135 @@ fun OneCoreChatScreen(
         }
     }
 
+    fun showToast(message: String) {
+        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun openSettings(category: String? = null) {
+        settingsInitialCategory = category
+        showSettingsSheet = true
+    }
+
+    /**
+     * Runs one item of OpenCode's Ctrl+P command palette (mirrored in the Menu sheet and the
+     * "/" suggestions) using this app's own screens.
+     */
+    fun handlePaletteAction(actionId: String) {
+        showControlMenu = false
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        when (actionId) {
+            "session.list", "open.menu" -> {
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                scope.launch { drawerState.open() }
+            }
+            "session.new", "session.clear" -> startNewChat()
+            "model.list" -> {
+                showModelSheet = true
+                if (activeCustomAgent == null) loadModels(activeAgent)
+            }
+            "agent.list" -> {
+                val selectable = AgentKind.entries.filter { it != AgentKind.CUSTOM }
+                val current = selectable.indexOf(activeAgent).coerceAtLeast(0)
+                if (selectable.isNotEmpty()) {
+                    val next = selectable[(current + 1) % selectable.size]
+                    switchAgent(next, null)
+                }
+            }
+            "usage.show" -> {
+                val sid = chatRemoteSessionId
+                if (sid.isNullOrBlank()) {
+                    showToast("Send a message first to start a session")
+                } else {
+                    scope.launch {
+                        val usage = runCatching { orchestrator.sessionUsage(sid) }.getOrNull()
+                        if (usage == null) {
+                            showToast("Usage is not available yet")
+                        } else {
+                            showToast("Context ${usage.first} / ${usage.second} tokens")
+                        }
+                    }
+                }
+            }
+            "mcp.list" -> openSettings("mcp")
+            "variant.cycle" -> {
+                val options = when {
+                    selectedModel?.variants?.isNotEmpty() == true -> listOf("Auto") + selectedModel!!.variants
+                    selectedModel?.supportsReasoning == true -> listOf("Auto", "Low", "Medium", "High")
+                    else -> emptyList()
+                }
+                if (options.isEmpty()) {
+                    showToast("This model has no variants")
+                } else {
+                    val idx = options.indexOf(reasoningLevel).coerceAtLeast(0)
+                    reasoningLevel = options[(idx + 1) % options.size]
+                    uiPrefs.edit().putString("reasoning_level", reasoningLevel).apply()
+                    showToast("Variant: $reasoningLevel")
+                }
+            }
+            "variant.list" -> {
+                showModelSheet = true
+                if (activeCustomAgent == null) loadModels(activeAgent)
+            }
+            "provider.connect" -> openSettings("accounts")
+            "opencode.settings" -> openSettings()
+            "opencode.status" -> showToast(
+                if (isOnline) "OpenCode bridge: online" else "OpenCode bridge: offline"
+            )
+            "opencode.update" -> scope.launch {
+                val rel = OneCoreAppUpdater.checkForUpdate(context)
+                if (rel != null) {
+                    val cached = withContext(Dispatchers.IO) { OneCoreAppUpdater.getCachedApk(context, rel) }
+                    pendingAppUpdate = rel
+                    cachedUpdateApk = cached
+                    showUpdateDialog = true
+                } else {
+                    showToast("TunTun is up to date")
+                }
+            }
+            "server.pair" -> openSettings("sync")
+            "service.restart", "location.reload" -> {
+                bridge.restartOpenCodeAsync()
+                showToast("Restarting OpenCode bridge...")
+            }
+            "opencode.debug" -> openSettings("permissions")
+            "theme.switch" -> openSettings()
+            "help.show", "docs.open" -> {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://opencode.ai/docs"))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+            }
+            "app.exit" -> (context as? android.app.Activity)?.finish()
+            else -> showToast("Coming soon")
+        }
+    }
+
     fun sendCurrentMessage() {
         val rawText = input.text.trim()
         if (rawText.isEmpty() && attachedFiles.isEmpty()) return
+        if (attachedFiles.isEmpty()) {
+            // Typing a client command like "/models" opens the matching screen, like OpenCode.
+            val parsed = parseSlashInput(rawText)
+            val client = parsed?.let { clientSlashActionFor(it.first) }
+            if (client != null) {
+                input = TextFieldValue("")
+                handlePaletteAction(client.actionId)
+                return
+            }
+        }
+        var engineCommand: Pair<String, String>? = null
+        if (attachedFiles.isEmpty() && !isRunning && activeAgent == AgentKind.OPENCODE && activeCustomAgent == null) {
+            // Known engine commands such as "/init" run through OpenCode's command endpoint.
+            val parsed = parseSlashInput(rawText)
+            if (parsed != null && clientSlashActionFor(parsed.first) == null) {
+                val known = controlCommands.any { it.name.equals(parsed.first, ignoreCase = true) } ||
+                    FallbackOpenCodeCommands.any { it.name.equals(parsed.first, ignoreCase = true) }
+                if (known) engineCommand = parsed
+            }
+        }
         val files = attachedFiles.toList()
         attachedFiles.clear()
         input = TextFieldValue("")
@@ -1018,7 +1275,13 @@ fun OneCoreChatScreen(
                 if (rawText.isEmpty()) "Attached: $shortNames" else "Attached: $shortNames\n$rawText"
             }
         }
-        dispatchPrompt(fullPrompt, displayPrompt, firstImage)
+        dispatchPrompt(
+            fullPrompt,
+            displayPrompt,
+            firstImage,
+            commandName = engineCommand?.first,
+            commandText = engineCommand?.second ?: "",
+        )
     }
 
     LaunchedEffect(pendingVoiceSend) {
@@ -1038,6 +1301,28 @@ fun OneCoreChatScreen(
         controlCommandsLoading = true
         controlCommands = runCatching { orchestrator.listCommands() }.getOrDefault(emptyList())
         controlCommandsLoading = false
+    }
+
+    // "/" at the start of the composer opens the command list, matching OpenCode.
+    val slashQuery: String? = input.text.let { text ->
+        if (text.startsWith("/") && !text.contains('\n') && text.drop(1).none { it.isWhitespace() }) {
+            text.drop(1)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(slashQuery) {
+        if (slashQuery == null) return@LaunchedEffect
+        if (controlCommands.isNotEmpty() || controlCommandsLoading) return@LaunchedEffect
+        if (activeCustomAgent != null || activeAgent != AgentKind.OPENCODE) return@LaunchedEffect
+        controlCommandsLoading = true
+        controlCommands = runCatching { orchestrator.listCommands() }.getOrDefault(emptyList())
+        controlCommandsLoading = false
+    }
+    val slashSuggestions = remember(slashQuery, controlCommands) {
+        slashQuery?.let { query ->
+            buildSlashSuggestions(controlCommands).filter { it.matches(query) }.take(9)
+        } ?: emptyList()
     }
 
     ModalNavigationDrawer(
@@ -1330,6 +1615,18 @@ fun OneCoreChatScreen(
                         enabled = input.text.isNotBlank() || attachedFiles.isNotEmpty(),
                         activeAgent = activeAgent,
                         focusRequester = composerFocus,
+                        slashSuggestions = slashSuggestions,
+                        onSlashPick = { suggestion ->
+                            val actionId = suggestion.actionId
+                            if (actionId != null) {
+                                input = TextFieldValue("")
+                                handlePaletteAction(actionId)
+                            } else {
+                                val text = "/${suggestion.trigger} "
+                                input = TextFieldValue(text = text, selection = TextRange(text.length))
+                                composerFocus.requestFocus()
+                            }
+                        },
                         onAttachGallery = {
                             galleryPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
@@ -1929,7 +2226,9 @@ fun OneCoreChatScreen(
             currentSessionId = currentSessionId,
             commands = controlCommands,
             commandsLoading = controlCommandsLoading,
+            hasVariants = selectedModel?.variants?.isNotEmpty() == true,
             onDismiss = { showControlMenu = false },
+            onPaletteAction = { actionId -> handlePaletteAction(actionId) },
             onOpenModels = {
                 showControlMenu = false
                 showModelSheet = true
@@ -2173,26 +2472,29 @@ private fun OneCoreTopBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (activeCustomAgent != null) {
-                                    selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
-                                        ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
-                                } else if (activeAgent.supportsLocalBridgeOAuth()) {
-                                    selectedModel?.takeIf { it.providerId == activeAgent.id }?.displayName
-                                        ?: "${activeAgent.displayName} (Default)"
-                                } else {
-                                    selectedModel?.takeIf { !it.providerId.startsWith("custom:") && it.providerId != "codex" && it.providerId != "antigravity" }?.displayName
-                                        ?: "Big Pickle (Default)"
-                                },
+                                text = "Menu",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = if (activeCustomAgent != null) {
-                                    "${activeCustomAgent.displayName} · Isolated"
-                                } else {
-                                    "${activeAgent.displayName} · $reasoningLevel"
+                                text = when {
+                                    activeCustomAgent != null -> {
+                                        val m = selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                            ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+                                        "${activeCustomAgent.displayName} · $m"
+                                    }
+                                    activeAgent.supportsLocalBridgeOAuth() -> {
+                                        val m = selectedModel?.takeIf { it.providerId == activeAgent.id }?.displayName
+                                            ?: "${activeAgent.displayName} (Default)"
+                                        "$m · ${activeAgent.displayName}"
+                                    }
+                                    else -> {
+                                        val m = selectedModel?.takeIf { !it.providerId.startsWith("custom:") && it.providerId != "codex" && it.providerId != "antigravity" }?.displayName
+                                            ?: "Big Pickle (Default)"
+                                        "$m · ${activeAgent.displayName} · $reasoningLevel"
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
@@ -2279,6 +2581,8 @@ private fun OneCoreComposer(
     enabled: Boolean,
     activeAgent: AgentKind,
     focusRequester: FocusRequester,
+    slashSuggestions: List<SlashSuggestion> = emptyList(),
+    onSlashPick: (SlashSuggestion) -> Unit = {},
     onAttachGallery: () -> Unit,
     onAttachFiles: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
@@ -2396,6 +2700,48 @@ private fun OneCoreComposer(
                                         modifier = Modifier
                                             .size(14.dp)
                                             .clickable { onRemoveAttachment(f.localPath) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (slashSuggestions.isNotEmpty()) {
+                Surface(
+                    shape = OneCoreTokens.Radii.Card,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        slashSuggestions.forEach { suggestion ->
+                            Surface(
+                                onClick = { onSlashPick(suggestion) },
+                                shape = OneCoreTokens.Radii.Card,
+                                color = Color.Transparent,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "/${suggestion.trigger}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Text(
+                                        text = suggestion.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
                                 }
                             }
@@ -3202,7 +3548,9 @@ private fun OneCoreControlSheet(
     currentSessionId: String,
     commands: List<OpenCodeCommand>,
     commandsLoading: Boolean,
+    hasVariants: Boolean,
     onDismiss: () -> Unit,
+    onPaletteAction: (String) -> Unit,
     onOpenModels: () -> Unit,
     onToggleMode: () -> Unit,
     onSelectReasoning: (String) -> Unit,
@@ -3238,6 +3586,16 @@ private fun OneCoreControlSheet(
         }
     }
     val showCommands = activeCustomAgent == null && activeAgent == AgentKind.OPENCODE
+    val paletteActions = remember(hasVariants) { openCodePaletteActions(hasVariants) }
+    val filteredPalette = remember(paletteActions, query) {
+        if (query.isEmpty()) {
+            paletteActions
+        } else {
+            paletteActions.filter {
+                it.title.contains(query, ignoreCase = true) || it.category.contains(query, ignoreCase = true)
+            }
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -3302,6 +3660,55 @@ private fun OneCoreControlSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            if (filteredPalette.isEmpty()) {
+                Text(
+                    text = "No actions match \"$query\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                filteredPalette.groupBy { it.category }.forEach { (category, actions) ->
+                    ControlMenuLabel(category)
+                    actions.forEach { action ->
+                        Surface(
+                            onClick = { onPaletteAction(action.id) },
+                            shape = OneCoreTokens.Radii.Card,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.size(10.dp))
+                                Text(
+                                    text = action.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (action.slash != null) {
+                                    Text(
+                                        text = "/${action.slash}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ControlMenuLabel("Model")
             Surface(
                 onClick = onOpenModels,

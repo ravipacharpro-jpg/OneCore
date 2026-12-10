@@ -119,8 +119,49 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         agentMode: String,
         existingSessionId: String?,
         tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = runInternal(
+        prompt = prompt,
+        manifest = manifest,
+        selectedModel = selectedModel,
+        reasoningLevel = reasoningLevel,
+        agentMode = agentMode,
+        existingSessionId = existingSessionId,
+        tokenProvider = tokenProvider,
+        command = null,
+    )
+
+    /** Runs a named OpenCode slash command (for example /init) through the engine's command endpoint. */
+    fun runCommand(
+        commandName: String,
+        commandText: String,
+        manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
+        reasoningLevel: String,
+        agentMode: String,
+        existingSessionId: String?,
+        tokenProvider: (String) -> String?,
+    ): Flow<OrchestratorEvent> = runInternal(
+        prompt = if (commandText.isBlank()) "/$commandName" else "/$commandName $commandText",
+        manifest = manifest,
+        selectedModel = selectedModel,
+        reasoningLevel = reasoningLevel,
+        agentMode = agentMode,
+        existingSessionId = existingSessionId,
+        tokenProvider = tokenProvider,
+        command = commandName to commandText,
+    )
+
+    private fun runInternal(
+        prompt: String,
+        manifest: CapabilityManifest,
+        selectedModel: ModelOption?,
+        reasoningLevel: String,
+        agentMode: String,
+        existingSessionId: String?,
+        tokenProvider: (String) -> String?,
+        command: Pair<String, String>?,
     ): Flow<OrchestratorEvent> = flow {
-        if (bridge != null && isImageGenerationPrompt(prompt)) {
+        if (bridge != null && command == null && isImageGenerationPrompt(prompt)) {
             emit(OrchestratorEvent.ImageProgress(8, "Preparing prompt..."))
             delay(180)
             emit(OrchestratorEvent.ImageProgress(24, "Rendering diffusion layers..."))
@@ -187,6 +228,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 agentMode = agentMode,
                 liveContext = liveCtx,
                 existingSessionId = existingSessionId,
+                command = command,
                 onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
                 onStep = { emit(OrchestratorEvent.StepUpdate(it)) },
                 onDelta = { emit(OrchestratorEvent.ContentDelta(it)) },
@@ -215,6 +257,19 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     val failStep = AgentStep(title = "OpenCode Error", detail = err.message ?: "OpenCode error", state = TaskStepState.FAILED)
                     emit(OrchestratorEvent.Completed(ChatMessage(isUser = false, agent = kind, text = "OpenCode error: ${err.message}", steps = listOf(failStep))))
                 },
+            )
+            return@flow
+        }
+
+        if (command != null) {
+            emit(
+                OrchestratorEvent.Completed(
+                    ChatMessage(
+                        isUser = false,
+                        agent = kind,
+                        text = "Slash commands need the local OpenCode engine. Install it from Settings → Environment, then try /${command.first} again.",
+                    )
+                )
             )
             return@flow
         }
@@ -503,6 +558,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         agentMode: String,
         liveContext: String = "",
         existingSessionId: String? = null,
+        command: Pair<String, String>? = null,
         onSession: suspend (String) -> Unit,
         onStep: suspend (AgentStep) -> Unit,
         onDelta: suspend (String) -> Unit,
@@ -710,33 +766,44 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             }
             val postJob = ioScope.launch {
                 try {
-                val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
-                val modeHeader = if (agentMode == "plan") {
-                    "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]"
+                val body: JSONObject
+                val postPath: String
+                if (command != null) {
+                    postPath = "command"
+                    body = JSONObject()
+                        .put("name", command.first)
+                        .put("text", command.second)
+                        .put("delivery", "steer")
                 } else {
-                    "[BUILD MODE: Autonomous execution enabled. Read, edit, write files, run commands/tests, inspect any errors or logs, and auto-fix issues until verified complete.]"
-                }
-                val safePrompt = buildString {
-                    append(modeHeader)
-                    if (liveContext.isNotBlank()) {
-                        append('\n')
-                        append(liveContext)
+                    val trimmedPrompt = if (prompt.length > 18000) prompt.takeLast(18000) else prompt
+                    val modeHeader = if (agentMode == "plan") {
+                        "[PLAN MODE: Analyze and present a clear step-by-step plan only. Do NOT modify files, create files, or run mutating commands.]"
+                    } else {
+                        "[BUILD MODE: Autonomous execution enabled. Read, edit, write files, run commands/tests, inspect any errors or logs, and auto-fix issues until verified complete.]"
                     }
-                    append("\n\n")
-                    append(trimmedPrompt)
-                }
-                val body = JSONObject().put("text", safePrompt).apply {
-                    put("agent", agentMode)
-                    if (reasoningLevel != "Auto") {
-                        put("variant", reasoningLevel.lowercase())
-                        put("reasoningEffort", reasoningLevel.lowercase())
+                    val safePrompt = buildString {
+                        append(modeHeader)
+                        if (liveContext.isNotBlank()) {
+                            append('\n')
+                            append(liveContext)
+                        }
+                        append("\n\n")
+                        append(trimmedPrompt)
+                    }
+                    postPath = "prompt"
+                    body = JSONObject().put("text", safePrompt).apply {
+                        put("agent", agentMode)
+                        if (reasoningLevel != "Auto") {
+                            put("variant", reasoningLevel.lowercase())
+                            put("reasoningEffort", reasoningLevel.lowercase())
+                        }
                     }
                 }
                 var promptPosted = false
                 var lastErr: String? = null
                 for (attempt in 0..2) {
                     val res = runCatching {
-                        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/prompt").openConnection() as HttpURLConnection).apply {
+                        val promptConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/$postPath").openConnection() as HttpURLConnection).apply {
                             requestMethod = "POST"
                             connectTimeout = 5000
                             readTimeout = 180000
@@ -748,13 +815,14 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         promptConn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                         val code = promptConn.responseCode
                         activePromptConn.compareAndSet(promptConn, null)
-                        if (code !in 200..299) error("OpenCode rejected prompt (HTTP $code)")
+                        if (code !in 200..299) error("OpenCode rejected ${if (command != null) "command" else "prompt"} (HTTP $code)")
                     }
                     if (res.isSuccess) {
                         promptPosted = true
                         break
                     }
                     lastErr = res.exceptionOrNull()?.message
+                    if (command != null) break
                     if (attempt < 2) delay(1000L * (attempt + 1))
                 }
                 if (!promptPosted) {
@@ -1148,6 +1216,28 @@ class OneCoreOrchestrator(
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Reads the current context-window usage for a session.
+     * Returns (estimated tokens, window limit), or null when the engine has no usage yet.
+     */
+    suspend fun sessionUsage(sessionId: String): Pair<Int, Int>? = withContext(Dispatchers.IO) {
+        val b = bridge ?: return@withContext null
+        runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/experimental/session/$sessionId/context/usage").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 8000
+                b.applyAuth(this)
+            }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val data = JSONObject(body).optJSONObject("data") ?: return@runCatching null
+            val total = data.optInt("estimatedTotal", 0)
+            val limit = data.optJSONObject("window")?.optInt("limit", 0) ?: 0
+            total to limit
+        }.getOrNull()
+    }
+
     /** Sends the user's answer for a waiting OpenCode question form back to the engine. */
     suspend fun answerQuestion(question: PendingQuestion, answers: Map<String, Any?>) = withContext(Dispatchers.IO) {
         val b = bridge ?: error("OpenCode bridge is not available")
@@ -1237,9 +1327,23 @@ class OneCoreOrchestrator(
         reasoningLevel: String = "Auto",
         agentMode: String = "build",
         existingSessionId: String? = null,
+        commandName: String? = null,
+        commandText: String = "",
         tokenProvider: (String) -> String?,
     ): Flow<OrchestratorEvent> {
         val adapter = registry[agent] ?: error("Agent ${agent.id} is not registered")
+        if (agent == AgentKind.OPENCODE && commandName != null && adapter is OpenCodeAdapter) {
+            return adapter.runCommand(
+                commandName = commandName,
+                commandText = commandText,
+                manifest = manifest,
+                selectedModel = selectedModel,
+                reasoningLevel = reasoningLevel,
+                agentMode = agentMode,
+                existingSessionId = existingSessionId,
+                tokenProvider = tokenProvider,
+            )
+        }
         return adapter.runPrompt(prompt, manifest, selectedModel, reasoningLevel, agentMode, existingSessionId, tokenProvider)
     }
 }
