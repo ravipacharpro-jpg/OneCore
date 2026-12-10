@@ -2700,7 +2700,7 @@ private fun EmptyWorkspaceState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
-        if (activeAgent.supportsLocalBridgeOAuth()) {
+        if (activeAgent.supportsLocalBridgeOAuth() && !bridgeAuthStatus.signedIn) {
             Surface(
                 shape = OneCoreTokens.Radii.Card,
                 color = MaterialTheme.colorScheme.surfaceVariant,

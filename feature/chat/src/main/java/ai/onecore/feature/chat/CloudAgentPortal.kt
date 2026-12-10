@@ -143,7 +143,7 @@ internal suspend fun fetchBridgeAuthStatus(context: Context, kind: AgentKind): B
                 val res = acctRes?.optJSONObject("result")
                 val accountObj = res?.optJSONObject("account")
                 email = accountObj?.optString("email", "").orEmpty()
-                loggedIn = accountObj != null && email.isNotBlank()
+                loggedIn = accountObj != null && (email.isNotBlank() || accountObj.optString("type").isNotBlank())
             }
             BridgeAuthStatus(
                 cliInstalled = installed,
@@ -250,7 +250,7 @@ internal suspend fun launchDirectBrowserSignIn(
             return@withContext false
         }
         var oauthUrl = ""
-        repeat(16) {
+        repeat(24) {
             delay(500)
             val u = bridgeGet(bridgeAuth, "/api/auth/login-url")?.optString("loginUrl", "").orEmpty()
             if (u.isNotBlank()) {
@@ -264,7 +264,9 @@ internal suspend fun launchDirectBrowserSignIn(
             return@withContext true
         }
         val diag = bridgeGet(bridgeAuth, "/api/agy/hub/diag")
-        val hubErr = diag?.optString("lastError")?.takeIf { it.isNotBlank() }
+        val hubErr = diag?.optString("last_error")?.takeIf { it.isNotBlank() }
+            ?: diag?.optString("last_exit_error")?.takeIf { it.isNotBlank() }
+            ?: diag?.optString("lastError")?.takeIf { it.isNotBlank() }
             ?: diag?.optString("status")?.takeIf { it.isNotBlank() }
         onProgress(
             if (hubErr != null) "AGY Hub not ready ($hubErr). Try Restart Bridge in Settings."
