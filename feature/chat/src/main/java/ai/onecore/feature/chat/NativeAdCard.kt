@@ -286,7 +286,7 @@ internal fun NativeAdCard(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "${item.subtitle} · ${remainingSec}s",
+                                        text = "Suggested · ${item.subtitle} · ${remainingSec}s",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
