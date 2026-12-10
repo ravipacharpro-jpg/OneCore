@@ -2760,7 +2760,7 @@ private fun EmptyWorkspaceState(
                                 strokeWidth = 2.dp,
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.size(8.dp))
                         }
                         Text(
                             text = when {

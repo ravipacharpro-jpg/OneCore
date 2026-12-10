@@ -1945,7 +1945,7 @@ private fun AgentIntegrationCard(
                             modifier = Modifier.size(14.dp),
                             strokeWidth = 2.dp,
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.size(6.dp))
                     }
                     Text(secondaryLabel, maxLines = 1)
                 }
