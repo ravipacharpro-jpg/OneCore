@@ -115,8 +115,12 @@ internal suspend fun fetchBridgeAuthStatus(context: Context, kind: AgentKind): B
             val cli = bridgeGet(bridgeAuth, "/api/agy/cli")
             val installed = cli?.optBoolean("installed", false) == true
             val acct = bridgeGet(bridgeAuth, "/api/agy/accounts")
-            val email = acct?.optString("activeEmail", "").orEmpty()
-            val loggedIn = email.isNotBlank() || acct?.optBoolean("loggedIn", false) == true
+            // The bridge nests the live login under "current" ({signedIn, email, ...});
+            // it never returns top-level activeEmail/loggedIn. Reading the flat keys made
+            // a completed Google login look signed-out in the app.
+            val current = acct?.optJSONObject("current")
+            val email = current?.optString("email", "").orEmpty()
+            val loggedIn = current?.optBoolean("signedIn", false) == true || email.isNotBlank()
             BridgeAuthStatus(
                 cliInstalled = installed,
                 signedIn = loggedIn,
@@ -158,6 +162,43 @@ internal suspend fun fetchBridgeAuthStatus(context: Context, kind: AgentKind): B
         }
         else -> BridgeAuthStatus()
     }
+}
+
+/**
+ * Real saved Antigravity accounts from the bridge (`/api/agy/accounts` -> `accounts[]`),
+ * with the live signed-in email first. Used by Settings so "Switch account" lists what
+ * the bridge can actually switch to instead of stale local prefs.
+ */
+internal suspend fun fetchBridgeAgyAccounts(context: Context): List<String> = withContext(Dispatchers.IO) {
+    val bridgeAuth = BridgeProcessManager(context)
+    val res = bridgeGet(bridgeAuth, "/api/agy/accounts") ?: return@withContext emptyList()
+    val currentEmail = res.optJSONObject("current")?.optString("email", "").orEmpty()
+    val emails = LinkedHashSet<String>()
+    if (currentEmail.isNotBlank()) emails.add(currentEmail)
+    val arr = res.optJSONArray("accounts") ?: JSONArray()
+    for (i in 0 until arr.length()) {
+        val e = arr.optJSONObject(i)?.optString("email", "").orEmpty()
+        if (e.isNotBlank()) emails.add(e)
+    }
+    emails.toList()
+}
+
+/**
+ * Switches the live Antigravity login to a saved account via the bridge
+ * (`POST /api/agy/accounts/switch`) instead of opening a fresh OAuth flow.
+ * Returns true when the bridge reports success.
+ */
+internal suspend fun switchBridgeAgyAccount(context: Context, email: String): Boolean = withContext(Dispatchers.IO) {
+    if (email.isBlank()) return@withContext false
+    val bridgeAuth = BridgeProcessManager(context)
+    bridgeAuth.ensureStarted()
+    val body = JSONObject()
+        .put("email", email)
+        .put("saveCurrent", true)
+        .put("restartHub", true)
+        .toString()
+    val res = bridgePost(bridgeAuth, "/api/agy/accounts/switch", body)
+    res?.optBoolean("success", false) == true
 }
 
 /**
@@ -264,10 +305,12 @@ internal suspend fun launchDirectBrowserSignIn(
             return@withContext true
         }
         val diag = bridgeGet(bridgeAuth, "/api/agy/hub/diag")
-        val hubErr = diag?.optString("last_error")?.takeIf { it.isNotBlank() }
-            ?: diag?.optString("last_exit_error")?.takeIf { it.isNotBlank() }
-            ?: diag?.optString("lastError")?.takeIf { it.isNotBlank() }
-            ?: diag?.optString("status")?.takeIf { it.isNotBlank() }
+        // Diagnostics are nested under "hub" in the bridge response.
+        val hubState = diag?.optJSONObject("hub")
+        val hubErr = hubState?.optString("last_error")?.takeIf { it.isNotBlank() }
+            ?: hubState?.optString("last_exit_error")?.takeIf { it.isNotBlank() }
+            ?: hubState?.optString("lastError")?.takeIf { it.isNotBlank() }
+            ?: hubState?.optString("status")?.takeIf { it.isNotBlank() }
         onProgress(
             if (hubErr != null) "AGY Hub not ready ($hubErr). Try Restart Bridge in Settings."
             else "Could not get Google OAuth URL from AGY Hub. Try Restart Bridge in Settings.",

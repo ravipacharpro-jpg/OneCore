@@ -237,8 +237,11 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
             }
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()
-        val signedIn = acctInfo?.optString("activeEmail")?.isNotBlank() == true ||
-            acctInfo?.optBoolean("loggedIn", false) == true
+        // The bridge nests the live login under "current" ({signedIn, email, ...});
+        // there is no top-level activeEmail/loggedIn field.
+        val currentAcct = acctInfo?.optJSONObject("current")
+        val accountEmail = currentAcct?.optString("email", "").orEmpty()
+        val signedIn = currentAcct?.optBoolean("signedIn", false) == true || accountEmail.isNotBlank()
 
         if (!signedIn) {
             emit(OrchestratorEvent.StepUpdate(step1.copy(state = TaskStepState.FAILED, detail = "Google sign-in required")))
@@ -268,7 +271,9 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
             JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         }.getOrNull()
 
-        val hubOk = diag?.optBoolean("reachable", false) == true || diag?.optBoolean("running", false) == true
+        // Diagnostics are nested under "hub" in the bridge response.
+        val hubState = diag?.optJSONObject("hub")
+        val hubOk = hubState?.optBoolean("running", false) == true
         if (!hubOk) {
             emit(OrchestratorEvent.StepUpdate(step2.copy(state = TaskStepState.FAILED, detail = "AGY Hub offline")))
             emit(
@@ -288,7 +293,7 @@ class AntigravityAdapter(private val bridge: BridgeProcessManager? = null) : Age
                 ChatMessage(
                     isUser = false,
                     agent = kind,
-                    text = "Antigravity Hub is active (`${acctInfo?.optString("activeEmail").orEmpty()}`). Use OpenCode or send cascade tasks via Hub port ${BridgeProcessManager.HUB_PORT}.",
+                    text = "Antigravity Hub is active (`$accountEmail`). Use OpenCode or send cascade tasks via Hub port ${BridgeProcessManager.HUB_PORT}.",
                 )
             )
         )

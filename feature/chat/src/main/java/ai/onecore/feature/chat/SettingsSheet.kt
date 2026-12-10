@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -81,6 +82,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1656,6 +1660,7 @@ private fun AiAgentsSection(
     var signingInAgent by remember { mutableStateOf<AgentKind?>(null) }
 
     var agyEmail by remember { mutableStateOf("") }
+    var agyBridgeAccounts by remember { mutableStateOf(listOf<String>()) }
     var codexInstalled by remember { mutableStateOf(false) }
     var codexEmail by remember { mutableStateOf("") }
 
@@ -1663,6 +1668,7 @@ private fun AiAgentsSection(
         loading = true
         val agyStatus = fetchBridgeAuthStatus(context, AgentKind.ANTIGRAVITY)
         agyEmail = agyStatus.accountEmail
+        agyBridgeAccounts = fetchBridgeAgyAccounts(context)
         val codexStatus = fetchBridgeAuthStatus(context, AgentKind.CODEX)
         codexInstalled = codexStatus.cliInstalled
         codexEmail = codexStatus.accountEmail
@@ -1673,21 +1679,32 @@ private fun AiAgentsSection(
         refreshStatus()
     }
 
+    // Returning from Chrome after the Google sign-in must re-check the bridge, otherwise
+    // the sheet keeps showing "Sign in Required" until it is reopened manually.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch { refreshStatus() }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val openCodeInstalled = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state is ModuleInstallState.Installed
     val openAiConnected = manifest.providers.any { it.provider.equals("openai", ignoreCase = true) && it.isConnected }
 
     val codexAccounts = remember(accountStoreTick) { CloudAgentAccountStore.listAccounts(context, "codex") }
     val codexActive = remember(accountStoreTick) { CloudAgentAccountStore.activeAccount(context, "codex") }
-    val agyAccounts = remember(accountStoreTick, agyEmail) {
-        val list = CloudAgentAccountStore.listAccounts(context, "antigravity").toMutableList()
+    val agyAccounts = remember(agyBridgeAccounts, agyEmail) {
+        val list = agyBridgeAccounts.toMutableList()
         if (agyEmail.isNotBlank() && !list.any { it.equals(agyEmail, ignoreCase = true) }) {
             list.add(0, agyEmail)
         }
         list
     }
-    val agyActive = remember(accountStoreTick, agyEmail) {
-        CloudAgentAccountStore.activeAccount(context, "antigravity").ifBlank { agyEmail }
-    }
+    val agyActive = agyEmail
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1784,10 +1801,10 @@ private fun AiAgentsSection(
         accounts = agyAccounts,
         activeAccount = agyEmail,
         onSwitchAccount = { acct ->
-            CloudAgentAccountStore.switchAccount(context, "antigravity", acct)
-            accountStoreTick++
             scope.launch {
-                launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY) { actionStatus = it }
+                actionStatus = "Switching Antigravity account to $acct..."
+                val ok = switchBridgeAgyAccount(context, acct)
+                actionStatus = if (ok) "Switched to $acct" else "Could not switch to $acct. Sign in again."
                 refreshStatus()
             }
         },
