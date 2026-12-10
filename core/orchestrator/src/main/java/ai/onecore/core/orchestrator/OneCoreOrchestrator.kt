@@ -70,6 +70,12 @@ data class QuestionField(
     val defaultValue: String? = null,
 )
 
+/** One entry of OpenCode's command palette (the Ctrl+P list). */
+data class OpenCodeCommand(
+    val name: String,
+    val description: String = "",
+)
+
 /** An OpenCode "question" tool form waiting for the user's answer. */
 data class PendingQuestion(
     val sessionId: String,
@@ -1117,6 +1123,29 @@ class OneCoreOrchestrator(
                 conn.responseCode
             }
         }.start()
+    }
+
+    /** Lists the commands OpenCode exposes for its Ctrl+P palette so the app menu can show them. */
+    suspend fun listCommands(): List<OpenCodeCommand> = withContext(Dispatchers.IO) {
+        val b = bridge ?: return@withContext emptyList()
+        runCatching {
+            val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/command").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 4000
+                readTimeout = 8000
+                b.applyAuth(this)
+            }
+            if (conn.responseCode !in 200..299) return@runCatching emptyList()
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val arr = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val name = o.optString("name").trim()
+                    if (name.isNotBlank()) add(OpenCodeCommand(name, o.optString("description")))
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /** Sends the user's answer for a waiting OpenCode question form back to the engine. */

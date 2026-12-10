@@ -10,6 +10,7 @@ import ai.onecore.core.orchestrator.BridgeCatalog
 import ai.onecore.core.orchestrator.BridgeProcessManager
 import ai.onecore.core.orchestrator.ChatHistoryRepository
 import ai.onecore.core.orchestrator.ChatMessage
+import ai.onecore.core.orchestrator.ChatSessionSummary
 import ai.onecore.core.orchestrator.CustomAgentManager
 import ai.onecore.core.orchestrator.CustomAgentProfile
 import ai.onecore.core.orchestrator.DynamicIslandPrefs
@@ -21,6 +22,7 @@ import ai.onecore.core.orchestrator.ModuleManager
 import ai.onecore.core.orchestrator.OneCoreAgentService
 import ai.onecore.core.orchestrator.OneCoreAppUpdater
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
+import ai.onecore.core.orchestrator.OpenCodeCommand
 import ai.onecore.core.orchestrator.OpenCodeIntegration
 import ai.onecore.core.orchestrator.OrchestratorEvent
 import ai.onecore.core.orchestrator.PendingQuestion
@@ -125,6 +127,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
@@ -254,6 +257,9 @@ fun OneCoreChatScreen(
     var availableIntegrations by remember { mutableStateOf<List<OpenCodeIntegration>>(emptyList()) }
     var modelsLoading by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showControlMenu by remember { mutableStateOf(false) }
+    var controlCommands by remember { mutableStateOf<List<OpenCodeCommand>>(emptyList()) }
+    var controlCommandsLoading by remember { mutableStateOf(false) }
     var currentSessionId by remember { mutableStateOf(resolvedHistoryRepo.newSessionId()) }
     var input by remember { mutableStateOf(TextFieldValue("")) }
     val composerFocus = remember { FocusRequester() }
@@ -798,6 +804,29 @@ fun OneCoreChatScreen(
         currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
+    fun openSavedSession(session: ChatSessionSummary) {
+        scope.launch {
+            val loaded = resolvedHistoryRepo.loadMessages(session.id)
+            messages.clear()
+            messages.addAll(loaded)
+            liveSteps.clear()
+            streamingText = ""
+            displayedStreamText = ""
+            pendingQuestion = null
+            questionSending = false
+            questionError = null
+            currentSessionId = session.id
+            chatRemoteSessionId = session.remoteSessionId
+            activeRemoteSessionId = null
+            activeAgent = session.agent
+            activeCustomAgent = if (session.customAgentId != null) {
+                customAgents.firstOrNull { it.id == session.customAgentId }
+            } else {
+                null
+            }
+        }
+    }
+
     fun stopCurrentGeneration() {
         queuedPrompts.clear()
         activeRunJob?.cancel()
@@ -999,6 +1028,18 @@ fun OneCoreChatScreen(
         }
     }
 
+    // The command palette comes from the engine, so refresh it whenever the menu opens.
+    LaunchedEffect(showControlMenu) {
+        if (!showControlMenu) return@LaunchedEffect
+        if (activeCustomAgent != null || activeAgent != AgentKind.OPENCODE) {
+            controlCommands = emptyList()
+            return@LaunchedEffect
+        }
+        controlCommandsLoading = true
+        controlCommands = runCatching { orchestrator.listCommands() }.getOrDefault(emptyList())
+        controlCommandsLoading = false
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -1098,24 +1139,8 @@ fun OneCoreChatScreen(
                                     icon = { Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null) },
                                     selected = session.id == currentSessionId && messages.isNotEmpty(),
                                     onClick = {
-                                        scope.launch {
-                                            val loaded = resolvedHistoryRepo.loadMessages(session.id)
-                                            messages.clear()
-                                            messages.addAll(loaded)
-                                            liveSteps.clear()
-                                            streamingText = ""
-                                            displayedStreamText = ""
-                                            currentSessionId = session.id
-                                            chatRemoteSessionId = session.remoteSessionId
-                                            activeRemoteSessionId = null
-                                            activeAgent = session.agent
-                                            activeCustomAgent = if (session.customAgentId != null) {
-                                                customAgents.firstOrNull { it.id == session.customAgentId }
-                                            } else {
-                                                null
-                                            }
-                                            drawerState.close()
-                                        }
+                                        openSavedSession(session)
+                                        scope.launch { drawerState.close() }
                                     },
                                     badge = {
                                         IconButton(
@@ -1171,8 +1196,10 @@ fun OneCoreChatScreen(
                             keyboardController?.hide()
                             scope.launch { drawerState.open() }
                         },
-                        onOpenModels = {
-                            showModelSheet = true
+                        onOpenControlMenu = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            showControlMenu = true
                             if (activeCustomAgent == null) {
                                 loadModels(activeAgent)
                             }
@@ -1328,7 +1355,23 @@ fun OneCoreChatScreen(
                                     scope.launch {
                                         runCatching { orchestrator.answerQuestion(q, answers) }
                                             .onFailure { questionError = it.message ?: "Could not send the answer" }
-                                            .onSuccess { if (pendingQuestion?.formId == q.formId) pendingQuestion = null }
+                                            .onSuccess {
+                                                if (pendingQuestion?.formId == q.formId) pendingQuestion = null
+                                                // Answering used to make the card disappear without a trace even though
+                                                // OpenCode received the choice, so keep it visible in the chat history.
+                                                val summary = questionAnswerSummary(q, answers)
+                                                if (summary.isNotBlank()) {
+                                                    messages.add(ChatMessage(isUser = true, agent = activeAgent, text = summary))
+                                                    runCatching {
+                                                        resolvedHistoryRepo.saveSession(
+                                                            currentSessionId,
+                                                            activeAgent,
+                                                            messages.toList(),
+                                                            customAgentId = activeCustomAgent?.id,
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         questionSending = false
                                     }
                                 },
@@ -1338,6 +1381,15 @@ fun OneCoreChatScreen(
                                     scope.launch {
                                         runCatching { orchestrator.cancelQuestion(q) }
                                         if (pendingQuestion?.formId == q.formId) pendingQuestion = null
+                                        messages.add(ChatMessage(isUser = true, agent = activeAgent, text = "Skipped the question"))
+                                        runCatching {
+                                            resolvedHistoryRepo.saveSession(
+                                                currentSessionId,
+                                                activeAgent,
+                                                messages.toList(),
+                                                customAgentId = activeCustomAgent?.id,
+                                            )
+                                        }
                                         questionSending = false
                                     }
                                 },
@@ -1857,6 +1909,66 @@ fun OneCoreChatScreen(
         ObscuraBrowserSheet(onDismiss = { showObscuraSheet = false })
     }
 
+    if (showControlMenu) {
+        val menuSessions = savedSessions.filter { s ->
+            val ca = activeCustomAgent
+            if (ca != null) {
+                s.agent == AgentKind.CUSTOM && s.customAgentId == ca.id
+            } else {
+                s.agent == activeAgent && s.customAgentId == null
+            }
+        }
+        OneCoreControlSheet(
+            activeAgent = activeAgent,
+            activeCustomAgent = activeCustomAgent,
+            selectedModel = selectedModel,
+            reasoningLevel = reasoningLevel,
+            agentMode = agentMode,
+            customAgents = customAgents,
+            sessions = menuSessions,
+            currentSessionId = currentSessionId,
+            commands = controlCommands,
+            commandsLoading = controlCommandsLoading,
+            onDismiss = { showControlMenu = false },
+            onOpenModels = {
+                showControlMenu = false
+                showModelSheet = true
+                if (activeCustomAgent == null) loadModels(activeAgent)
+            },
+            onToggleMode = {
+                agentMode = if (agentMode == "build") "plan" else "build"
+                uiPrefs.edit().putString("agent_mode", agentMode).apply()
+            },
+            onSelectReasoning = {
+                reasoningLevel = it
+                uiPrefs.edit().putString("reasoning_level", it).apply()
+            },
+            onSwitchAgent = { kind, custom ->
+                showControlMenu = false
+                switchAgent(kind, custom)
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            onNewChat = {
+                showControlMenu = false
+                startNewChat()
+            },
+            onOpenSession = { session ->
+                showControlMenu = false
+                openSavedSession(session)
+            },
+            onOpenSettings = {
+                showControlMenu = false
+                showSettingsSheet = true
+            },
+            onPickCommand = { command ->
+                showControlMenu = false
+                val text = "/${command.name} "
+                input = TextFieldValue(text = text, selection = TextRange(text.length))
+                composerFocus.requestFocus()
+            },
+        )
+    }
+
     if (showModelSheet) {
         val customModels = remember(activeCustomAgent) {
             val ca = activeCustomAgent
@@ -2032,7 +2144,7 @@ private fun OneCoreTopBar(
     isOnline: Boolean,
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
-    onOpenModels: () -> Unit,
+    onOpenControlMenu: () -> Unit,
     onOpenCustomLogin: () -> Unit = {},
     onNewChat: () -> Unit,
 ) {
@@ -2048,7 +2160,7 @@ private fun OneCoreTopBar(
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
                 Surface(
-                    onClick = onOpenModels,
+                    onClick = onOpenControlMenu,
                     shape = OneCoreTokens.Radii.Pill,
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -3079,6 +3191,352 @@ internal fun ModuleStateBadge(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+private fun OneCoreControlSheet(
+    activeAgent: AgentKind,
+    activeCustomAgent: CustomAgentProfile?,
+    selectedModel: ModelOption?,
+    reasoningLevel: String,
+    agentMode: String,
+    customAgents: List<CustomAgentProfile>,
+    sessions: List<ChatSessionSummary>,
+    currentSessionId: String,
+    commands: List<OpenCodeCommand>,
+    commandsLoading: Boolean,
+    onDismiss: () -> Unit,
+    onOpenModels: () -> Unit,
+    onToggleMode: () -> Unit,
+    onSelectReasoning: (String) -> Unit,
+    onSwitchAgent: (AgentKind, CustomAgentProfile?) -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSession: (ChatSessionSummary) -> Unit,
+    onOpenSettings: () -> Unit,
+    onPickCommand: (OpenCodeCommand) -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by remember { mutableStateOf("") }
+    val query = searchQuery.trim()
+
+    val modelLabel = when {
+        activeCustomAgent != null -> selectedModel
+            ?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }
+            ?.displayName
+            ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+        else -> selectedModel?.takeIf { it.providerId == activeAgent.id || !it.providerId.startsWith("custom:") }?.displayName
+            ?: "${activeAgent.displayName} (Default)"
+    }
+    val reasoningOptions = when {
+        selectedModel?.variants?.isNotEmpty() == true -> listOf("Auto") + selectedModel.variants
+        selectedModel?.supportsReasoning == true -> listOf("Auto", "Low", "Medium", "High")
+        else -> emptyList()
+    }
+    val filteredSessions = remember(sessions, query) {
+        if (query.isEmpty()) sessions else sessions.filter { it.title.contains(query, ignoreCase = true) }
+    }
+    val filteredCommands = remember(commands, query) {
+        if (query.isEmpty()) commands else commands.filter {
+            it.name.contains(query, ignoreCase = true) || it.description.contains(query, ignoreCase = true)
+        }
+    }
+    val showCommands = activeCustomAgent == null && activeAgent == AgentKind.OPENCODE
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = OneCoreTokens.Radii.SheetTop,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "OpenCode",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Commands, models, mode and chats",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Surface(
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                ) {
+                    Text(
+                        text = if (agentMode == "plan") "Plan mode" else "Build mode",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search chats and commands") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = OneCoreTokens.Radii.Card,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            ControlMenuLabel("Model")
+            Surface(
+                onClick = onOpenModels,
+                shape = OneCoreTokens.Radii.Card,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Hub, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.size(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = modelLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${activeAgent.displayName} · $reasoningLevel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Choose model", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            ControlMenuLabel("Mode")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ControlMenuPill("Build", agentMode == "build") { if (agentMode != "build") onToggleMode() }
+                ControlMenuPill("Plan", agentMode == "plan") { if (agentMode != "plan") onToggleMode() }
+            }
+
+            if (reasoningOptions.size > 1) {
+                ControlMenuLabel("Reasoning")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    reasoningOptions.forEach { option ->
+                        ControlMenuPill(option, reasoningLevel == option) {
+                            if (reasoningLevel != option) onSelectReasoning(option)
+                        }
+                    }
+                }
+            }
+
+            ControlMenuLabel("Agents")
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AgentKind.entries.filter { it != AgentKind.CUSTOM }.forEach { kind ->
+                    val selected = activeCustomAgent == null && activeAgent == kind
+                    ControlMenuPill(kind.displayName, selected) {
+                        if (!selected) onSwitchAgent(kind, null)
+                    }
+                }
+                customAgents.forEach { custom ->
+                    val selected = activeCustomAgent?.id == custom.id
+                    ControlMenuPill(custom.displayName, selected) {
+                        if (!selected) onSwitchAgent(AgentKind.CUSTOM, custom)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                ControlMenuLabel("Chats")
+                TextButton(onClick = onNewChat) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(4.dp))
+                    Text("New")
+                }
+            }
+            if (filteredSessions.isEmpty()) {
+                Text(
+                    text = if (query.isEmpty()) "No saved chats yet" else "No chats match \"$query\"",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                filteredSessions.take(10).forEach { session ->
+                    val isCurrent = session.id == currentSessionId
+                    Surface(
+                        onClick = { onOpenSession(session) },
+                        shape = OneCoreTokens.Radii.Card,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        border = BorderStroke(1.dp, if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = if (isCurrent) Icons.Rounded.CheckCircle else Icons.Rounded.ChatBubbleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.size(10.dp))
+                            Text(
+                                text = session.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showCommands) {
+                ControlMenuLabel("Commands")
+                if (commandsLoading) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else if (filteredCommands.isEmpty()) {
+                    Text(
+                        text = if (query.isEmpty()) "No commands available" else "No commands match \"$query\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    filteredCommands.take(12).forEach { command ->
+                        Surface(
+                            onClick = { onPickCommand(command) },
+                            shape = OneCoreTokens.Radii.Card,
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Terminal,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.size(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "/${command.name}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (command.description.isNotBlank()) {
+                                        Text(
+                                            text = command.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                onClick = onOpenSettings,
+                shape = OneCoreTokens.Radii.Card,
+                color = Color.Transparent,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.size(10.dp))
+                    Text(
+                        text = "Settings",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun ControlMenuLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontWeight = FontWeight.SemiBold,
+    )
+}
+
+@Composable
+private fun ControlMenuPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        shape = OneCoreTokens.Radii.Pill,
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun ModelPickerSheet(
     models: List<ModelOption>,
     integrations: List<OpenCodeIntegration>,
@@ -3630,6 +4088,28 @@ private fun GeneratedFileActionCard(filePath: String) {
             }
         }
     }
+}
+
+/** Human-readable summary of a question form answer, used as a normal chat message. */
+private fun questionAnswerSummary(question: PendingQuestion, answers: Map<String, Any?>): String {
+    return question.fields.mapNotNull { field ->
+        val value = answers[field.key] ?: return@mapNotNull null
+        val text = when (value) {
+            is Boolean -> if (value) "Yes" else "No"
+            is Collection<*> -> value.mapNotNull { item ->
+                val raw = item?.toString().orEmpty()
+                if (raw.isBlank()) null else field.options.firstOrNull { it.value == raw || it.label == raw }?.label ?: raw
+            }.joinToString(", ")
+            else -> {
+                val raw = value.toString()
+                field.options.firstOrNull { it.value == raw || it.label == raw }?.label ?: raw
+            }
+        }.trim()
+        if (text.isBlank()) null else {
+            val title = field.title.ifBlank { field.description }.ifBlank { field.key }
+            "$title: $text"
+        }
+    }.joinToString("\n")
 }
 
 @Composable
