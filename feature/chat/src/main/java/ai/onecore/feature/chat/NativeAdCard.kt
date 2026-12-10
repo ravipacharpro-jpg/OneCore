@@ -73,12 +73,24 @@ import com.startapp.sdk.ads.nativead.NativeAdPreferences
 import com.startapp.sdk.ads.nativead.StartAppNativeAd
 import com.startapp.sdk.adsbase.Ad
 import com.startapp.sdk.adsbase.adlisteners.AdEventListener
+import com.google.android.gms.ads.AdListener
+import com.google.android.gms.ads.AdLoader
+import com.google.android.gms.ads.AdRequest
+import com.google.android.gms.ads.AdSize
+import com.google.android.gms.ads.AdView
+import com.google.android.gms.ads.LoadAdError
+import com.google.android.gms.ads.nativead.MediaView
+import com.google.android.gms.ads.nativead.NativeAd
+import com.google.android.gms.ads.nativead.NativeAdView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 import kotlin.random.Random
 
 private val faviconCache = ConcurrentHashMap<String, ImageBitmap>()
@@ -87,11 +99,14 @@ private val faviconCache = ConcurrentHashMap<String, ImageBitmap>()
 internal fun NativeAdCard(
     adUnitId: String,
     promptKey: String,
+    adMobBannerUnitId: String = "",
     topicHint: String = "",
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
+    var adMobNative by remember(adUnitId, promptKey) { mutableStateOf<NativeAd?>(null) }
+    var bannerSource by remember(adUnitId, promptKey) { mutableIntStateOf(0) } // 0 = AdMob, 1 = Start.io
     var loadedAd by remember { mutableStateOf<NativeAdDetails?>(null) }
     var useBannerFallback by remember(adUnitId, promptKey) { mutableStateOf(false) }
     var bannerReady by remember(adUnitId, promptKey) { mutableStateOf(false) }
@@ -117,6 +132,37 @@ internal fun NativeAdCard(
         if (adUnitId.isBlank()) return@LaunchedEffect
         // Retry the banner as well after a NO FILL, otherwise one failure hides the ad forever.
         bannerFailed = false
+        bannerSource = 0
+        useBannerFallback = false
+
+        // 1) AdMob native is the primary network.
+        val adMobFilled = withTimeoutOrNull(7_000L) {
+            suspendCancellableCoroutine { cont ->
+                runCatching {
+                    val loader = AdLoader.Builder(context, adUnitId)
+                        .forNativeAd { native ->
+                            adMobNative?.destroy()
+                            adMobNative = native
+                            android.util.Log.i("OneCoreAds", "AdMob native filled: ${native.headline}")
+                            if (cont.isActive) cont.resume(true)
+                        }
+                        .withAdListener(object : AdListener() {
+                            override fun onAdFailedToLoad(error: LoadAdError) {
+                                android.util.Log.w("OneCoreAds", "AdMob native NO FILL: ${error.message} -> Start.io")
+                                if (cont.isActive) cont.resume(false)
+                            }
+                        })
+                        .build()
+                    loader.loadAd(AdRequest.Builder().build())
+                }.onFailure {
+                    android.util.Log.e("OneCoreAds", "AdMob native request failed", it)
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
+        if (adMobFilled) return@LaunchedEffect
+
+        // 2) Start.io native fallback.
         runCatching {
             val nativeAd = StartAppNativeAd(context)
             val prefs = NativeAdPreferences().apply {
@@ -155,10 +201,13 @@ internal fun NativeAdCard(
         onDispose {
             loadedAd?.unregisterView()
             loadedAd = null
+            adMobNative?.destroy()
+            adMobNative = null
         }
     }
 
     val ad = loadedAd
+    val adMob = adMobNative
     val cycleSec = 12
     val remainingSec = cycleSec - (elapsedSec % cycleSec)
     val rotateIndex = elapsedSec / cycleSec
@@ -199,12 +248,12 @@ internal fun NativeAdCard(
         label = "ad_line",
     )
 
-    val showBanner = ad == null && useBannerFallback && !bannerFailed
+    val showBanner = adMob == null && ad == null && useBannerFallback && !bannerFailed
     val bannerWidthDp = minOf(320, (configuration.screenWidthDp - 48).coerceAtLeast(280))
 
     Surface(
         onClick = {
-            if (ad == null && !bannerReady) {
+            if (adMob == null && ad == null && !bannerReady) {
                 runCatching {
                     context.startActivity(
                         Intent(Intent.ACTION_VIEW, Uri.parse(featured.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -228,7 +277,19 @@ internal fun NativeAdCard(
                     .background(primaryColor.copy(alpha = 0.09f)),
             )
             Column(modifier = Modifier.fillMaxWidth()) {
-            if (ad == null) {
+            if (adMob != null) {
+                key("admob-native", promptKey) {
+                    AndroidView(
+                        modifier = Modifier.fillMaxWidth(),
+                        factory = { ctx ->
+                            buildAdMobNativeView(ctx, surfaceColor, onSurfaceColor, mutedColor, primaryArgb, onPrimaryArgb)
+                        },
+                        update = { view ->
+                            bindAdMobNativeView(view, adMob)
+                        },
+                    )
+                }
+            } else if (ad == null) {
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
@@ -317,51 +378,88 @@ internal fun NativeAdCard(
                                 .alpha(if (bannerReady) 1f else 0f),
                             contentAlignment = Alignment.Center,
                         ) {
-                            key(adUnitId, promptKey) {
-                                AndroidView(
-                                modifier = Modifier.fillMaxWidth(),
-                                factory = { ctx ->
-                                    val container = FrameLayout(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                                        )
-                                    }
-                                    val banner = Banner(
-                                        ctx,
-                                        object : BannerListener {
-                                            override fun onReceiveAd(view: View?) {
-                                                bannerReady = true
-                                                bannerFailed = false
-                                                android.util.Log.i("OneCoreAds", "Banner ad filled")
-                                            }
+                            if (bannerSource == 0 && adMobBannerUnitId.isNotBlank()) {
+                                key("admob-banner", adMobBannerUnitId, promptKey) {
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        factory = { ctx ->
+                                            val bannerWidth = minOf(320, (configuration.screenWidthDp - 32).coerceAtLeast(220))
+                                            AdView(ctx).apply {
+                                                adUnitId = adMobBannerUnitId
+                                                setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(ctx, bannerWidth))
+                                                adListener = object : AdListener() {
+                                                    override fun onAdLoaded() {
+                                                        bannerReady = true
+                                                        bannerFailed = false
+                                                        android.util.Log.i("OneCoreAds", "AdMob banner filled")
+                                                    }
 
-                                            override fun onFailedToReceiveAd(view: View?) {
-                                                android.util.Log.w("OneCoreAds", "Banner NO FILL (showing suggested card)")
-                                                bannerReady = false
-                                                bannerFailed = true
-                                            }
+                                                    override fun onAdFailedToLoad(error: LoadAdError) {
+                                                        android.util.Log.w("OneCoreAds", "AdMob banner NO FILL: ${error.message} -> Start.io")
+                                                        bannerReady = false
+                                                        bannerSource = 1
+                                                    }
 
-                                            override fun onImpression(view: View?) {
-                                                android.util.Log.i("OneCoreAds", "Banner impression recorded")
-                                            }
+                                                    override fun onAdImpression() {
+                                                        android.util.Log.i("OneCoreAds", "AdMob banner impression recorded")
+                                                    }
 
-                                            override fun onClick(view: View?) {
-                                                android.util.Log.i("OneCoreAds", "Banner click recorded")
+                                                    override fun onAdClicked() {
+                                                        android.util.Log.i("OneCoreAds", "AdMob banner click recorded")
+                                                    }
+                                                }
+                                                loadAd(AdRequest.Builder().build())
                                             }
                                         },
                                     )
-                                    val density = ctx.resources.displayMetrics.density
-                                    val lp = FrameLayout.LayoutParams(
-                                        (bannerWidthDp * density).toInt(),
-                                        (50 * density).toInt(),
-                                        Gravity.CENTER,
+                                }
+                            } else {
+                                key(adUnitId, promptKey) {
+                                    AndroidView(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        factory = { ctx ->
+                                            val container = FrameLayout(ctx).apply {
+                                                layoutParams = ViewGroup.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                                )
+                                            }
+                                            val banner = Banner(
+                                                ctx,
+                                                object : BannerListener {
+                                                    override fun onReceiveAd(view: View?) {
+                                                        bannerReady = true
+                                                        bannerFailed = false
+                                                        android.util.Log.i("OneCoreAds", "Start.io banner filled")
+                                                    }
+
+                                                    override fun onFailedToReceiveAd(view: View?) {
+                                                        android.util.Log.w("OneCoreAds", "Start.io banner NO FILL (showing suggested card)")
+                                                        bannerReady = false
+                                                        bannerFailed = true
+                                                    }
+
+                                                    override fun onImpression(view: View?) {
+                                                        android.util.Log.i("OneCoreAds", "Start.io banner impression recorded")
+                                                    }
+
+                                                    override fun onClick(view: View?) {
+                                                        android.util.Log.i("OneCoreAds", "Start.io banner click recorded")
+                                                    }
+                                                },
+                                            )
+                                            val density = ctx.resources.displayMetrics.density
+                                            val lp = FrameLayout.LayoutParams(
+                                                (bannerWidthDp * density).toInt(),
+                                                (50 * density).toInt(),
+                                                Gravity.CENTER,
+                                            )
+                                            container.addView(banner, lp)
+                                            banner.loadAd(bannerWidthDp, 50)
+                                            container
+                                        },
                                     )
-                                    container.addView(banner, lp)
-                                    banner.loadAd(bannerWidthDp, 50)
-                                    container
-                                },
-                            )
+                                }
                             }
                         }
                     }
@@ -478,6 +576,125 @@ internal fun NativeAdCard(
             }
         }
     }
+}
+
+private fun buildAdMobNativeView(
+    ctx: android.content.Context,
+    surfaceColor: Int,
+    onSurfaceColor: Int,
+    mutedColor: Int,
+    primaryColor: Int,
+    onPrimaryColor: Int,
+): NativeAdView {
+    val density = ctx.resources.displayMetrics.density
+    fun dp(v: Int) = (v * density).toInt()
+
+    val nativeAdView = NativeAdView(ctx)
+
+    val row = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(10), dp(8), dp(10), dp(8))
+        layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+    }
+
+    val thumb = FrameLayout(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(10) }
+        background = GradientDrawable().apply {
+            cornerRadius = dp(9).toFloat()
+            setColor(surfaceColor)
+        }
+        clipToOutline = true
+    }
+    val mediaView = MediaView(ctx).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+        )
+        setImageScaleType(ImageView.ScaleType.CENTER_CROP)
+    }
+    thumb.addView(mediaView)
+
+    val textCol = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = dp(8)
+        }
+    }
+
+    val headline = TextView(ctx).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(onSurfaceColor)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    val body = TextView(ctx).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(mutedColor)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    val advertiser = TextView(ctx).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+        setTextColor(mutedColor)
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
+
+    val cta = TextView(ctx).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(onPrimaryColor)
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+        setPadding(dp(12), dp(5), dp(12), dp(5))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(999).toFloat()
+            setColor(primaryColor)
+        }
+    }
+
+    textCol.addView(headline)
+    textCol.addView(body)
+    textCol.addView(advertiser)
+    row.addView(thumb)
+    row.addView(textCol)
+    row.addView(cta)
+
+    nativeAdView.addView(row)
+    nativeAdView.headlineView = headline
+    nativeAdView.bodyView = body
+    nativeAdView.advertiserView = advertiser
+    nativeAdView.callToActionView = cta
+    nativeAdView.mediaView = mediaView
+    return nativeAdView
+}
+
+private fun bindAdMobNativeView(view: View, ad: NativeAd) {
+    val nativeAdView = view as? NativeAdView ?: return
+    (nativeAdView.headlineView as? TextView)?.text = ad.headline
+    (nativeAdView.bodyView as? TextView)?.apply {
+        val detail = ad.body?.takeIf { it.isNotBlank() }
+            ?: ad.advertiser?.takeIf { it.isNotBlank() }
+            ?: "Sponsored"
+        text = "Ad · $detail"
+    }
+    (nativeAdView.advertiserView as? TextView)?.apply {
+        val name = ad.advertiser?.takeIf { it.isNotBlank() }
+        text = name.orEmpty()
+        visibility = if (name == null) View.GONE else View.VISIBLE
+    }
+    (nativeAdView.callToActionView as? TextView)?.apply {
+        val label = ad.callToAction?.takeIf { it.isNotBlank() }
+        text = label ?: "Open"
+        visibility = if (label == null) View.GONE else View.VISIBLE
+    }
+    runCatching { nativeAdView.setNativeAd(ad) }
 }
 
 private data class ContextualResourceItem(

@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.startapp.sdk.adsbase.StartAppAd
 import com.startapp.sdk.adsbase.StartAppSDK
+import com.google.android.gms.ads.MobileAds
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,6 +41,14 @@ class MainActivity : ComponentActivity() {
             Log.i("OneCoreAds", "Start.io initialized with appId=${BuildConfig.STARTIO_APP_ID}")
         }.onFailure {
             Log.e("OneCoreAds", "Start.io init failed (appId=${BuildConfig.STARTIO_APP_ID})", it)
+        }
+        runCatching {
+            // AdMob is the primary network; Start.io stays as the fallback.
+            MobileAds.initialize(this) {
+                Log.i("OneCoreAds", "AdMob initialized (appId=${BuildConfig.ADMOB_APP_ID})")
+            }
+        }.onFailure {
+            Log.e("OneCoreAds", "AdMob init failed (appId=${BuildConfig.ADMOB_APP_ID})", it)
         }
         enableEdgeToEdge()
         setContent {
@@ -92,7 +101,8 @@ class MainActivity : ComponentActivity() {
                     bridge = bridge,
                     moduleManager = moduleManager,
                     historyRepo = historyRepo,
-                    admobNativeUnitId = BuildConfig.STARTIO_APP_ID,
+                    admobNativeUnitId = BuildConfig.ADMOB_NATIVE_UNIT_ID,
+                    admobBannerUnitId = BuildConfig.ADMOB_BANNER_UNIT_ID,
                 )
             }
         }

@@ -33,6 +33,9 @@ jobs:
       - name: Build OneCore Release APK
         env:
           STARTIO_APP_ID: ${{ secrets.STARTIO_APP_ID }}
+          ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          ADMOB_NATIVE_UNIT_ID: ${{ secrets.ADMOB_NATIVE_UNIT_ID }}
+          ADMOB_BANNER_UNIT_ID: ${{ secrets.ADMOB_BANNER_UNIT_ID }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon

@@ -386,6 +386,7 @@ fun OneCoreChatScreen(
     moduleManager: ModuleManager,
     historyRepo: ChatHistoryRepository? = null,
     admobNativeUnitId: String = "",
+    admobBannerUnitId: String = "",
     orchestrator: OneCoreOrchestrator = remember(bridge) { OneCoreOrchestrator(bridge) },
 ) {
     val context = LocalContext.current
@@ -2014,6 +2015,7 @@ fun OneCoreChatScreen(
                                 val isQuotaMsg = listOf("token", "limit", "quota", "429", "credit", "exhausted", "rate limit").any { nextMsgText.contains(it) }
                                 NativeAdCard(
                                     adUnitId = admobNativeUnitId,
+                                    adMobBannerUnitId = admobBannerUnitId,
                                     promptKey = "$currentSessionId:${msg.id}",
                                     topicHint = if (isQuotaMsg) "free_tokens_limit" else msg.text,
                                 )

@@ -26,4 +26,5 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.startio.sdk)
+    implementation(libs.play.services.ads)
 }

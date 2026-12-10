@@ -11,6 +11,7 @@ securityCrypto = "1.1.0-alpha06"
 commonsCompress = "1.27.1"
 xz = "1.9"
 startappSdk = "5.2.0"
+playServicesAds = "23.6.0"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -28,3 +29,4 @@ commons-compress = { group = "org.apache.commons", name = "commons-compress", ve
 tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 startio-sdk = { group = "com.startapp", name = "inapp-sdk", version.ref = "startappSdk" }
+play-services-ads = { group = "com.google.android.gms", name = "play-services-ads", version.ref = "playServicesAds" }

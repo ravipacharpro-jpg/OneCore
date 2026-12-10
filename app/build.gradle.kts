@@ -18,6 +18,16 @@ android {
         val startioAppId = System.getenv("STARTIO_APP_ID")?.takeIf { it.isNotBlank() }
             ?: "211784580"
         buildConfigField("String", "STARTIO_APP_ID", "\"$startioAppId\"")
+        val admobAppId = System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-6688713685064102~1369516748"
+        val admobNativeUnitId = System.getenv("ADMOB_NATIVE_UNIT_ID")?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-6688713685064102/2358612475"
+        val admobBannerUnitId = System.getenv("ADMOB_BANNER_UNIT_ID")?.takeIf { it.isNotBlank() }
+            ?: "ca-app-pub-6688713685064102/2987946671"
+        buildConfigField("String", "ADMOB_APP_ID", "\"$admobAppId\"")
+        buildConfigField("String", "ADMOB_NATIVE_UNIT_ID", "\"$admobNativeUnitId\"")
+        buildConfigField("String", "ADMOB_BANNER_UNIT_ID", "\"$admobBannerUnitId\"")
+        manifestPlaceholders["admobAppId"] = admobAppId
     }
 
     signingConfigs {
@@ -75,6 +85,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.startio.sdk)
+    implementation(libs.play.services.ads)
 }
 
 val buildOneCoreBridge by tasks.registering(Exec::class) {
