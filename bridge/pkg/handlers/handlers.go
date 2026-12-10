@@ -13,6 +13,7 @@ import (
 	"gemini-server/pkg/buildinfo"
 	"gemini-server/pkg/security"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -2271,6 +2272,9 @@ func (h *Handler) GetLoginURLHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // StartLoginHandler sends a Login request to the AGY Hub RPC server.
+// The Login RPC is long-lived (stays open while the user completes OAuth in the browser),
+// so we keep it running in a background goroutine with a 10-minute timeout so AGY Hub
+// does not close its ephemeral localhost callback port before Chrome redirects back.
 func (h *Handler) StartLoginHandler(w http.ResponseWriter, r *http.Request) {
 	if h.HubManager != nil && !h.HubManager.Disabled && !h.HubManager.IsRunning() {
 		if err := h.HubManager.Start(); err != nil {
@@ -2290,65 +2294,108 @@ func (h *Handler) StartLoginHandler(w http.ResponseWriter, r *http.Request) {
 	h.lastLoginURL = ""
 	h.lastLoginURLMu.Unlock()
 
+	// Wait up to ~12s for AGY Hub's TCP port to start listening.
+	hubReady := false
+	for attempt := 0; attempt < 24; attempt++ {
+		conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", hubPort), 400*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			hubReady = true
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !hubReady {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"success": false,
+			"error":   fmt.Sprintf("AGY Hub did not start listening on port %s in time", hubPort),
+		})
+		return
+	}
+
+	csrf := ""
+	if h.HubManager != nil {
+		csrf = h.HubManager.CurrentCsrf()
+		if csrf == "" {
+			csrf = h.HubManager.FetchCsrfToken()
+		}
+	}
+	if csrf == "" {
+		csrf = "true"
+	}
+
 	header := security.DefaultHeader
 	if h.HubManager != nil && strings.TrimSpace(h.SecToken) != "" && !h.HubManager.NoPatch {
 		header = security.BuildFramedHeader(h.SecToken)
 	}
 
 	hubURL := fmt.Sprintf("http://127.0.0.1:%s/exa.language_server_pb.LanguageServerService/Login", hubPort)
-	client := &http.Client{Timeout: 5 * time.Second}
+	errCh := make(chan error, 1)
 
-	var lastErr error
-	var lastStatus int
-	var lastBody string
-	// Wait up to ~12s for freshly started AGY Hub to bind its RPC port and accept Login
-	for attempt := 0; attempt < 24; attempt++ {
-		csrf := ""
-		if h.HubManager != nil {
-			csrf = h.HubManager.CurrentCsrf()
-			if csrf == "" {
-				csrf = h.HubManager.FetchCsrfToken()
-			}
-		}
-		if csrf == "" {
-			csrf = "true"
-		}
-
+	go func() {
 		req, err := http.NewRequest("POST", hubURL, strings.NewReader(`{"isGcpTos":false}`))
 		if err != nil {
-			lastErr = err
-			break
+			errCh <- err
+			return
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Connect-Protocol-Version", "1")
 		req.Header.Set(header, csrf)
 
+		// Keep the Login RPC alive for up to 10 minutes while the user signs in via Chrome.
+		client := &http.Client{Timeout: 10 * time.Minute}
 		resp, postErr := client.Do(req)
-		if postErr == nil {
-			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-			_ = resp.Body.Close()
-			lastStatus = resp.StatusCode
-			lastBody = strings.TrimSpace(string(bodyBytes))
-			if resp.StatusCode < 400 {
+		if postErr != nil {
+			errCh <- postErr
+			return
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			errCh <- fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(bodyBytes)))
+			return
+		}
+		errCh <- nil
+	}()
+
+	// Wait briefly to surface immediate RPC failures or return as soon as the OAuth URL arrives.
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(150 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case rpcErr := <-errCh:
+			if rpcErr != nil {
+				writeJSON(w, http.StatusOK, map[string]interface{}{
+					"success": false,
+					"error":   fmt.Sprintf("AGY Hub Login RPC failed: %v", rpcErr),
+				})
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"success": true,
+				"message": "Login completed on AGY Hub",
+			})
+			return
+		case <-ticker.C:
+			h.lastLoginURLMu.RLock()
+			hasURL := h.lastLoginURL != ""
+			h.lastLoginURLMu.RUnlock()
+			if hasURL {
 				writeJSON(w, http.StatusOK, map[string]interface{}{
 					"success": true,
 					"message": "Login initiated on AGY Hub",
 				})
 				return
 			}
-			lastErr = fmt.Errorf("HTTP %d: %s", lastStatus, lastBody)
-		} else {
-			lastErr = postErr
+		case <-deadline.C:
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"success": true,
+				"message": "Login initiated on AGY Hub",
+			})
+			return
 		}
-		time.Sleep(500 * time.Millisecond)
 	}
-
-	errMsg := "AGY Hub Login RPC failed"
-	if lastErr != nil {
-		errMsg = fmt.Sprintf("AGY Hub Login RPC failed: %v", lastErr)
-	}
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success": false,
-		"error":   errMsg,
-	})
 }

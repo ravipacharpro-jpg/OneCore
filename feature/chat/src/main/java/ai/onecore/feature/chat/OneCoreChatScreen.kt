@@ -2735,10 +2735,15 @@ private fun EmptyWorkspaceState(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (signInBusy && installProgress > 0f && !bridgeAuthStatus.cliInstalled) {
+                    if (signInBusy && !bridgeAuthStatus.cliInstalled && installProgress > 0f) {
                         androidx.compose.material3.LinearProgressIndicator(
                             progress = { installProgress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().height(6.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (signInBusy) {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
                             color = MaterialTheme.colorScheme.primary,
                         )
                     }
@@ -2749,6 +2754,14 @@ private fun EmptyWorkspaceState(
                         enabled = !signInBusy,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        if (signInBusy) {
+                            androidx.compose.material3.CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                            )
+                            Spacer(Modifier.width(8.dp))
+                        }
                         Text(
                             text = when {
                                 signInBusy && !bridgeAuthStatus.cliInstalled ->

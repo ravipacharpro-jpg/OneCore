@@ -1653,6 +1653,7 @@ private fun AiAgentsSection(
     var loading by remember { mutableStateOf(true) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
     var accountStoreTick by remember { mutableStateOf(0) }
+    var signingInAgent by remember { mutableStateOf<AgentKind?>(null) }
 
     var agyEmail by remember { mutableStateOf("") }
     var codexInstalled by remember { mutableStateOf(false) }
@@ -1759,11 +1760,16 @@ private fun AiAgentsSection(
         primaryLabel = if (activeAgent == AgentKind.CODEX) "Active in Chat" else "Use Codex",
         primaryEnabled = activeAgent != AgentKind.CODEX,
         onPrimaryClick = { onSelectAgent(AgentKind.CODEX) },
-        secondaryLabel = "Sign in",
+        secondaryLabel = if (signingInAgent == AgentKind.CODEX) "Opening Chrome..." else "Sign in",
+        secondaryBusy = signingInAgent == AgentKind.CODEX,
         onSecondaryClick = {
-            scope.launch {
-                launchDirectBrowserSignIn(context, AgentKind.CODEX) { actionStatus = it }
-                refreshStatus()
+            if (signingInAgent == null) {
+                signingInAgent = AgentKind.CODEX
+                scope.launch {
+                    launchDirectBrowserSignIn(context, AgentKind.CODEX) { actionStatus = it }
+                    signingInAgent = null
+                    refreshStatus()
+                }
             }
         },
     )
@@ -1794,11 +1800,16 @@ private fun AiAgentsSection(
         primaryLabel = if (activeAgent == AgentKind.ANTIGRAVITY) "Active in Chat" else "Use Antigravity",
         primaryEnabled = activeAgent != AgentKind.ANTIGRAVITY,
         onPrimaryClick = { onSelectAgent(AgentKind.ANTIGRAVITY) },
-        secondaryLabel = "Sign in",
+        secondaryLabel = if (signingInAgent == AgentKind.ANTIGRAVITY) "Opening Chrome..." else "Sign in",
+        secondaryBusy = signingInAgent == AgentKind.ANTIGRAVITY,
         onSecondaryClick = {
-            scope.launch {
-                launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY) { actionStatus = it }
-                refreshStatus()
+            if (signingInAgent == null) {
+                signingInAgent = AgentKind.ANTIGRAVITY
+                scope.launch {
+                    launchDirectBrowserSignIn(context, AgentKind.ANTIGRAVITY) { actionStatus = it }
+                    signingInAgent = null
+                    refreshStatus()
+                }
             }
         },
     )
@@ -1834,6 +1845,7 @@ private fun AgentIntegrationCard(
     primaryEnabled: Boolean,
     onPrimaryClick: () -> Unit,
     secondaryLabel: String,
+    secondaryBusy: Boolean = false,
     onSecondaryClick: () -> Unit,
     tertiaryLabel: String? = null,
     onTertiaryClick: (() -> Unit)? = null,
@@ -1925,8 +1937,16 @@ private fun AgentIntegrationCard(
                 }
                 OutlinedButton(
                     onClick = onSecondaryClick,
+                    enabled = !secondaryBusy,
                     modifier = Modifier.weight(1f),
                 ) {
+                    if (secondaryBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(secondaryLabel, maxLines = 1)
                 }
             }
