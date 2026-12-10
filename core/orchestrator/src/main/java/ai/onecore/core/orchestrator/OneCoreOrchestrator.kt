@@ -606,7 +606,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
             if (createConn.responseCode !in 200..299) {
                 val failure = bridgeFailure(createConn)
                 val detail = failure.first?.let { ": $it" }.orEmpty()
-                val hint = if (failure.second) ". The engine is still starting — send the message again in a few seconds" else ""
+                val message = failure.first.orEmpty()
+                val transient = failure.second &&
+                    (message.contains("did not start in time") || message.contains("still starting"))
+                val hint = if (transient) ". The engine is still starting — send the message again in a few seconds" else ""
                 error("Could not start OpenCode session (HTTP ${createConn.responseCode})$detail$hint")
             }
             val createJson = JSONObject(createConn.inputStream.bufferedReader().use { it.readText() })

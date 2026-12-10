@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -380,6 +381,9 @@ func (m *Manager) start() error {
 	if err := cmd.Start(); err != nil {
 		if fi, statErr := os.Stat(bin); statErr == nil {
 			m.addLog(fmt.Sprintf("opencode binary %s mode=%v", bin, fi.Mode()))
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return fmt.Errorf("starting opencode: %w (this Android version forbids running the engine from the app's data folder; only a build targeting Android 9 can)", err)
 		}
 		return fmt.Errorf("starting opencode: %w", err)
 	}

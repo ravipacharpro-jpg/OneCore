@@ -52,6 +52,23 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
+      - name: Verify APK identity and exec policy
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt 2>/dev/null | sort -V | tail -1)
+          [ -n "$AAPT" ] || AAPT=$(ls "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1)
+          BADGING=$("$AAPT" dump badging "$APK")
+          PKG=$(printf '%s' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+          TSDK=$(printf '%s' "$BADGING" | sed -n "s/.*targetSdkVersion:'\([0-9]*\)'.*/\1/p" | head -1)
+          echo "APK package=$PKG targetSdk=$TSDK"
+          if [ "$PKG" != "ai.tuntun.app" ]; then
+            echo "::error::Unexpected package '$PKG' (expected ai.tuntun.app): updates would install a second icon"
+            exit 1
+          fi
+          if [ "$TSDK" != "28" ]; then
+            echo "::error::targetSdk must stay 28: Android 10+ blocks exec of binaries in app data, which breaks the OpenCode engine (HTTP 503)"
+            exit 1
+          fi
       - name: Upload OneCore APK
         continue-on-error: true
         uses: actions/upload-artifact@v4
