@@ -1481,10 +1481,8 @@ fun OneCoreChatScreen(
                             keyboardController?.hide()
                             scope.launch { drawerState.open() }
                         },
-                        onOpenControlMenu = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            showControlMenu = true
+                        onOpenModels = {
+                            showModelSheet = true
                             if (activeCustomAgent == null) {
                                 loadModels(activeAgent)
                             }
@@ -2443,7 +2441,7 @@ private fun OneCoreTopBar(
     isOnline: Boolean,
     onToggleAgentMode: () -> Unit,
     onOpenMenu: () -> Unit,
-    onOpenControlMenu: () -> Unit,
+    onOpenModels: () -> Unit,
     onOpenCustomLogin: () -> Unit = {},
     onNewChat: () -> Unit,
 ) {
@@ -2459,7 +2457,7 @@ private fun OneCoreTopBar(
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
                 Surface(
-                    onClick = onOpenControlMenu,
+                    onClick = onOpenModels,
                     shape = OneCoreTokens.Radii.Pill,
                     color = MaterialTheme.colorScheme.surfaceVariant,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -2472,29 +2470,26 @@ private fun OneCoreTopBar(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Menu",
+                                text = if (activeCustomAgent != null) {
+                                    selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                        ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+                                } else if (activeAgent.supportsLocalBridgeOAuth()) {
+                                    selectedModel?.takeIf { it.providerId == activeAgent.id }?.displayName
+                                        ?: "${activeAgent.displayName} (Default)"
+                                } else {
+                                    selectedModel?.takeIf { !it.providerId.startsWith("custom:") && it.providerId != "codex" && it.providerId != "antigravity" }?.displayName
+                                        ?: "Big Pickle (Default)"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = when {
-                                    activeCustomAgent != null -> {
-                                        val m = selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
-                                            ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
-                                        "${activeCustomAgent.displayName} · $m"
-                                    }
-                                    activeAgent.supportsLocalBridgeOAuth() -> {
-                                        val m = selectedModel?.takeIf { it.providerId == activeAgent.id }?.displayName
-                                            ?: "${activeAgent.displayName} (Default)"
-                                        "$m · ${activeAgent.displayName}"
-                                    }
-                                    else -> {
-                                        val m = selectedModel?.takeIf { !it.providerId.startsWith("custom:") && it.providerId != "codex" && it.providerId != "antigravity" }?.displayName
-                                            ?: "Big Pickle (Default)"
-                                        "$m · ${activeAgent.displayName} · $reasoningLevel"
-                                    }
+                                text = if (activeCustomAgent != null) {
+                                    "${activeCustomAgent.displayName} · Isolated"
+                                } else {
+                                    "${activeAgent.displayName} · $reasoningLevel"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
