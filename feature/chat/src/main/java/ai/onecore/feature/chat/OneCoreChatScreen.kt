@@ -4463,9 +4463,32 @@ private fun ModelPickerSheet(
     }
     val filteredProviders = remember(integrations, searchQuery) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) integrations else integrations.filter {
-            it.name.contains(q, ignoreCase = true) || it.id.contains(q, ignoreCase = true)
+        val aliases = mapOf(
+            "openai" to listOf("gpt", "chatgpt"),
+            "anthropic" to listOf("claude"),
+            "google" to listOf("gemini", "palm", "vertex"),
+            "xai" to listOf("grok"),
+            "meta" to listOf("llama"),
+            "mistral" to listOf("mistral"),
+            "deepseek" to listOf("deepseek", "r1"),
+            "groq" to listOf("groq", "llama"),
+        )
+        val base = if (q.isEmpty()) {
+            integrations
+        } else {
+            integrations.filter { p ->
+                p.name.contains(q, ignoreCase = true) ||
+                    p.id.contains(q, ignoreCase = true) ||
+                    aliases.any { (key, words) ->
+                        (p.id.contains(key, ignoreCase = true) || p.name.contains(key, ignoreCase = true)) &&
+                            words.any { it.contains(q, ignoreCase = true) }
+                    }
+            }
         }
+        base.sortedWith(
+            compareByDescending<OpenCodeIntegration> { it.isConnected }
+                .thenBy { it.name.lowercase() }
+        )
     }
 
     ModalBottomSheet(
@@ -4655,7 +4678,7 @@ private fun ModelPickerSheet(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text(if (activeTab == 0) "Search models..." else "Search 300+ providers (OpenAI, Groq, OpenRouter...)") },
+                    placeholder = { Text(if (activeTab == 0) "Search models..." else "Search providers...") },
                     singleLine = true,
                     shape = OneCoreTokens.Radii.Input,
                     leadingIcon = {
@@ -4910,10 +4933,35 @@ private fun ModelPickerSheet(
                         }
                     }
                 }
+            } else if (filteredProviders.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (integrations.isEmpty()) "Providers are still loading..." else "No providers match \"$searchQuery\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        if (integrations.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Try \"gpt\", \"claude\", \"gemini\" or \"grok\".",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxWidth().height(300.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 4.dp),
                 ) {
                     items(filteredProviders, key = { it.id }) { p ->
                         Surface(
@@ -4931,11 +4979,23 @@ private fun ModelPickerSheet(
                             Row(
                                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    Text(p.id, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = p.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = p.id,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                                 Surface(
                                     shape = OneCoreTokens.Radii.Pill,
@@ -4952,6 +5012,12 @@ private fun ModelPickerSheet(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     )
                                 }
+                                Icon(
+                                    imageVector = if (p.supportsKey) Icons.Rounded.Add else Icons.Rounded.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
                             }
                         }
                     }
