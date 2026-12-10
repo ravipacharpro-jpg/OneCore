@@ -97,6 +97,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -129,6 +130,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -229,6 +231,15 @@ private fun truncateFileName(name: String, maxLen: Int = 22): String {
     } else {
         "${name.take(maxLen - 3)}..."
     }
+}
+
+/** Small Meta-style "9:41 AM" label for message bubbles. */
+private fun formatMessageTime(timestampMs: Long): String {
+    if (timestampMs <= 0L) return ""
+    return runCatching {
+        java.text.SimpleDateFormat("h:mm a", java.util.Locale.getDefault())
+            .format(java.util.Date(timestampMs))
+    }.getOrDefault("")
 }
 
 /** One row of OpenCode's Ctrl+P command palette, mirrored inside the app menu. */
@@ -1340,14 +1351,42 @@ fun OneCoreChatScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "TunTun",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Surface(
+                            shape = OneCoreTokens.Radii.Pill,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = "T",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "TunTun",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = "AI workspace",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
 
                     NavigationDrawerItem(
                         label = { Text("New Chat") },
@@ -1360,6 +1399,20 @@ fun OneCoreChatScreen(
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
                     )
 
+                    NavigationDrawerItem(
+                        label = { Text("Commands") },
+                        icon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            scope.launch { drawerState.close() }
+                            showControlMenu = true
+                            if (activeCustomAgent == null) loadModels(activeAgent)
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent),
+                    )
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -1367,9 +1420,10 @@ fun OneCoreChatScreen(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "Agents",
-                            style = MaterialTheme.typography.labelMedium,
+                            text = "AGENTS",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                         AgentKind.entries.filter { it != AgentKind.CUSTOM }.forEach { kind ->
@@ -1407,9 +1461,10 @@ fun OneCoreChatScreen(
                         }
                         if (filteredSessions.isNotEmpty()) {
                             Text(
-                                text = "History",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "HISTORY",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                             filteredSessions.forEach { session ->
@@ -2705,39 +2760,99 @@ private fun OneCoreComposer(
             if (slashSuggestions.isNotEmpty()) {
                 Surface(
                     shape = OneCoreTokens.Radii.Card,
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 4.dp)) {
-                        slashSuggestions.forEach { suggestion ->
-                            Surface(
-                                onClick = { onSlashPick(suggestion) },
-                                shape = OneCoreTokens.Radii.Card,
-                                color = Color.Transparent,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "COMMANDS",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${slashSuggestions.size} results",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .heightIn(max = 268.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            slashSuggestions.forEach { suggestion ->
+                                Surface(
+                                    onClick = { onSlashPick(suggestion) },
+                                    shape = OneCoreTokens.Radii.Card,
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp),
                                 ) {
-                                    Text(
-                                        text = "/${suggestion.trigger}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = suggestion.title,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Surface(
+                                            shape = OneCoreTokens.Radii.Card,
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                            modifier = Modifier.size(34.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = if (suggestion.actionId != null) Icons.Rounded.ChevronRight else Icons.Rounded.Terminal,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "/${suggestion.trigger}",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = if (suggestion.actionId != null) "Open" else "Run",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier
+                                                        .clip(OneCoreTokens.Radii.Pill)
+                                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                            if (suggestion.title.isNotBlank()) {
+                                                Text(
+                                                    text = suggestion.title,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2903,8 +3018,9 @@ private fun MessageBubble(
         if (msg.isUser) {
             Surface(
                 onClick = { showUserActions = !showUserActions },
-                shape = OneCoreTokens.Radii.Squircle,
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
                 modifier = Modifier.widthIn(max = 320.dp),
             ) {
                 val userBmp = remember(msg.imagePath) {
@@ -2943,6 +3059,15 @@ private fun MessageBubble(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                     )
                 }
+            }
+            val sentAt = formatMessageTime(msg.timestampMs)
+            if (sentAt.isNotBlank()) {
+                Text(
+                    text = sentAt,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 3.dp, end = 4.dp),
+                )
             }
         } else if (!msg.imagePath.isNullOrBlank()) {
             val bmp = remember(msg.imagePath) {
@@ -3067,6 +3192,17 @@ private fun MessageBubble(
                         Text("New chat", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
+            }
+        }
+        if (!msg.isUser) {
+            val repliedAt = formatMessageTime(msg.timestampMs)
+            if (repliedAt.isNotBlank()) {
+                Text(
+                    text = repliedAt,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(start = 6.dp, top = 2.dp),
+                )
             }
         }
     }
@@ -3961,11 +4097,51 @@ private fun ModelPickerSheet(
     var connectingBusy by remember { mutableStateOf(false) }
     val sheetScope = rememberCoroutineScope()
 
+    val pickerContext = LocalContext.current
+    val pickerPrefs = remember(pickerContext) {
+        pickerContext.getSharedPreferences("onecore_ui", android.content.Context.MODE_PRIVATE)
+    }
+    fun modelKey(m: ModelOption): String = "${m.providerId}/${m.modelId}"
+    var favoriteKeys by remember {
+        mutableStateOf<Set<String>>(
+            pickerPrefs.getStringSet("favorite_models", emptySet())?.toSet() ?: emptySet()
+        )
+    }
+    var recentKeys by remember {
+        mutableStateOf(
+            pickerPrefs.getString("recent_models", "").orEmpty()
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+        )
+    }
+    fun rememberRecent(m: ModelOption) {
+        val key = modelKey(m)
+        val updated = (listOf(key) + recentKeys.filter { it != key }).take(6)
+        recentKeys = updated
+        pickerPrefs.edit().putString("recent_models", updated.joinToString(",")).apply()
+    }
+    fun toggleFavorite(m: ModelOption) {
+        val key = modelKey(m)
+        val updated = if (key in favoriteKeys) favoriteKeys - key else favoriteKeys + key
+        favoriteKeys = updated
+        pickerPrefs.edit().putStringSet("favorite_models", updated).apply()
+    }
+    val recentModels = remember(models, recentKeys) {
+        recentKeys.mapNotNull { key -> models.firstOrNull { modelKey(it) == key } }
+    }
+    val favoriteModels = remember(models, favoriteKeys) {
+        models.filter { modelKey(it) in favoriteKeys }
+    }
+
     val filteredModels = remember(models, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) models else models.filter {
             it.displayName.contains(q, ignoreCase = true) || it.providerId.contains(q, ignoreCase = true)
         }
+    }
+    val displayedModels = remember(filteredModels, favoriteKeys) {
+        filteredModels.sortedByDescending { modelKey(it) in favoriteKeys }
     }
     val filteredProviders = remember(integrations, searchQuery) {
         val q = searchQuery.trim()
@@ -4077,6 +4253,7 @@ private fun ModelPickerSheet(
                                     .fillMaxWidth()
                                     .clickable {
                                         onSelectReasoning(level)
+                                        rememberRecent(subModel)
                                         onSelect(subModel, true)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -4163,8 +4340,83 @@ private fun ModelPickerSheet(
                     placeholder = { Text(if (activeTab == 0) "Search models..." else "Search 300+ providers (OpenAI, Groq, OpenRouter...)") },
                     singleLine = true,
                     shape = OneCoreTokens.Radii.Input,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    trailingIcon = if (searchQuery.isNotEmpty()) {
+                        {
+                            IconButton(onClick = { searchQuery = "" }, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                if (activeTab == 0 && searchQuery.isBlank() && (favoriteModels.isNotEmpty() || recentModels.isNotEmpty())) {
+                    val quickPicks = (favoriteModels + recentModels).distinctBy { modelKey(it) }.take(10)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "QUICK PICKS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            quickPicks.forEach { m ->
+                                val isFav = modelKey(m) in favoriteKeys
+                                Surface(
+                                    onClick = {
+                                        rememberRecent(m)
+                                        onSelect(m, true)
+                                    },
+                                    shape = OneCoreTokens.Radii.Pill,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        if (isFav) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Star,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = m.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 150.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
             connectingProvider?.let { target ->
                 Surface(
@@ -4256,7 +4508,7 @@ private fun ModelPickerSheet(
                         modifier = Modifier.fillMaxWidth().height(300.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(filteredModels, key = { "${it.providerId}/${it.modelId}" }) { m ->
+                        items(displayedModels, key = { "${it.providerId}/${it.modelId}" }) { m ->
                             val isSel = selected?.modelId == m.modelId && selected.providerId == m.providerId
                             val hasLevels = m.variants.isNotEmpty() || m.supportsReasoning
                             Surface(
@@ -4264,6 +4516,7 @@ private fun ModelPickerSheet(
                                     if (hasLevels) {
                                         inspectingModel = m
                                     } else {
+                                        rememberRecent(m)
                                         onSelect(m, true)
                                     }
                                 },
@@ -4284,6 +4537,17 @@ private fun ModelPickerSheet(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        IconButton(
+                                            onClick = { toggleFavorite(m) },
+                                            modifier = Modifier.size(30.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Star,
+                                                contentDescription = if (modelKey(m) in favoriteKeys) "Remove favorite" else "Favorite model",
+                                                tint = if (modelKey(m) in favoriteKeys) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
                                         if (isSel) {
                                             Surface(shape = OneCoreTokens.Radii.Pill, color = MaterialTheme.colorScheme.primary) {
                                                 Text(
