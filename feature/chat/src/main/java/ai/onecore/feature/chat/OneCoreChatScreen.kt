@@ -176,6 +176,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -202,6 +203,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -408,6 +410,8 @@ fun OneCoreChatScreen(
     var isRunning by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var displayedStreamText by remember { mutableStateOf("") }
+    var runError by remember { mutableStateOf<String?>(null) }
+    var retryPrompt by remember { mutableStateOf<String?>(null) }
     var imageGenProgress by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var activeRunJob by remember { mutableStateOf<Job?>(null) }
     var activeRemoteSessionId by remember { mutableStateOf<String?>(null) }
@@ -489,6 +493,13 @@ fun OneCoreChatScreen(
         }
         onDispose {
             runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+    }
+
+    // Self-heal the local bridge whenever the device comes back online.
+    LaunchedEffect(isOnline) {
+        if (isOnline) {
+            runCatching { bridge.ensureStarted() }
         }
     }
 
@@ -941,6 +952,8 @@ fun OneCoreChatScreen(
         pendingQuestion = null
         questionSending = false
         questionError = null
+        runError = null
+        retryPrompt = null
         currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
@@ -1005,6 +1018,8 @@ fun OneCoreChatScreen(
             }
         }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        runError = null
+        retryPrompt = null
         if (isRunning && !alreadyAddedToChat) {
             // AntiGem-style steering: a message typed mid-run goes straight into the live OpenCode
             // session (delivered before the next model call) instead of waiting in a local queue.
@@ -1054,6 +1069,7 @@ fun OneCoreChatScreen(
                 } else {
                     orchestrator.dispatch(activeAgent, effectivePrompt, manifest, selectedModel, reasoningLevel, agentMode, chatRemoteSessionId, commandName = commandName, commandText = commandText) { vault.getToken(it) }
                 }
+                try {
                 activeFlow.collect { event ->
                     when (event) {
                         is OrchestratorEvent.SessionStarted -> {
@@ -1123,6 +1139,20 @@ fun OneCoreChatScreen(
                             isRunning = false
                         }
                     }
+                }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    // Keep whatever the model already streamed instead of dropping it on a broken stream.
+                    val partial = streamingText.trim()
+                    if (partial.isNotBlank()) {
+                        messages.add(ChatMessage(isUser = false, agent = activeAgent, text = partial))
+                        resolvedHistoryRepo.saveSession(sessionIdForRun, activeAgent, messages.toList(), customAgentId = activeCustomAgent?.id)
+                    }
+                    streamingText = ""
+                    retryPrompt = promptToAgent
+                    runError = t.message?.takeIf { it.isNotBlank() }
+                        ?: "The connection dropped before the reply finished. Tap Retry to send it again."
                 }
             } finally {
                 OneCoreAgentService.start(context, "OpenCode Workspace active")
@@ -2045,6 +2075,27 @@ fun OneCoreChatScreen(
                                         }
                                     }
                                 }
+                            }
+                        }
+                        runError?.let { err ->
+                            item(key = "run-error-card") {
+                                RunErrorCard(
+                                    message = err,
+                                    canRetry = retryPrompt != null && !isRunning,
+                                    onRetry = {
+                                        val p = retryPrompt
+                                        runError = null
+                                        retryPrompt = null
+                                        if (p != null) {
+                                            val alreadyShown = messages.lastOrNull()?.let { it.isUser && it.text == p } == true
+                                            dispatchPrompt(p, bypassLimitedCheck = true, alreadyAddedToChat = alreadyShown)
+                                        }
+                                    },
+                                    onDismiss = {
+                                        runError = null
+                                        retryPrompt = null
+                                    },
+                                )
                             }
                         }
                         }
@@ -2990,6 +3041,66 @@ private fun OneCoreComposer(
 }
 
 @Composable
+private fun RunErrorCard(
+    message: String,
+    canRetry: Boolean,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = OneCoreTokens.Radii.Card,
+        color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = "Reply interrupted",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (canRetry) {
+                Surface(
+                    onClick = onRetry,
+                    shape = OneCoreTokens.Radii.Pill,
+                    color = MaterialTheme.colorScheme.error,
+                ) {
+                    Text(
+                        text = "Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Rounded.Close,
+                    contentDescription = "Dismiss error",
+                    modifier = Modifier.size(16.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MessageBubble(
     msg: ChatMessage,
     isSpeaking: Boolean = false,
@@ -3001,6 +3112,8 @@ private fun MessageBubble(
 ) {
     var copied by remember { mutableStateOf(false) }
     var showUserActions by remember(msg.id) { mutableStateOf(false) }
+    val isLongMessage = !msg.isUser && msg.text.length > 900
+    var expanded by remember(msg.id) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
             delay(1400)
@@ -3098,12 +3211,44 @@ private fun MessageBubble(
                 }
             }
         } else {
-            OneCoreMarkdownText(
-                markdown = msg.text,
-                textColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
-                richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
-            )
+            Column {
+                Box(
+                    modifier = if (isLongMessage && !expanded) {
+                        Modifier.fillMaxWidth().heightIn(max = 380.dp).clipToBounds()
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                ) {
+                    OneCoreMarkdownText(
+                        markdown = msg.text,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp),
+                        richOpenCodeMode = msg.agent == AgentKind.OPENCODE,
+                    )
+                }
+                if (isLongMessage) {
+                    Row(
+                        modifier = Modifier
+                            .clickable { expanded = !expanded }
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Rounded.ExpandMore,
+                            contentDescription = if (expanded) "Show less" else "Show more",
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = if (expanded) "Show less" else "Show more",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
         }
         if (!msg.isUser && msg.attachmentPaths.isNotEmpty()) {
             Spacer(modifier = Modifier.height(6.dp))
