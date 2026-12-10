@@ -8,12 +8,22 @@ android {
     namespace = "ai.onecore.app"
     compileSdk = 35
 
+    val localVersionCode = runCatching {
+        providers.exec {
+            workingDir = rootProject.projectDir
+            commandLine("git", "rev-list", "--count", "HEAD")
+        }.standardOutput.asText.get().trim().toInt()
+    }.getOrDefault(1)
+    val envVersionCode = System.getenv("VERSION_CODE")?.toIntOrNull()
+        ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    val computedVersionCode = maxOf(envVersionCode ?: 0, localVersionCode).coerceAtLeast(3)
+
     defaultConfig {
         applicationId = "ai.onecore.app"
         minSdk = 26
         targetSdk = 28
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = computedVersionCode
+        versionName = System.getenv("VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
         ndk { abiFilters += listOf("arm64-v8a") }
         val startioAppId = System.getenv("STARTIO_APP_ID")?.takeIf { it.isNotBlank() }
             ?: "211784580"
@@ -40,7 +50,19 @@ android {
                 keyPassword = "onecore123"
             }
         }
+        create("release") {
+            val ks = System.getenv("RELEASE_KEYSTORE_PATH")?.takeIf { it.isNotBlank() }?.let { file(it) }
+                ?: file("release.jks")
+            if (ks.exists()) {
+                storeFile = ks
+                storePassword = System.getenv("RELEASE_STORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS") ?: "tuntun"
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")
+            }
+        }
     }
+
+    val hasReleaseKey = System.getenv("RELEASE_KEYSTORE_PATH")?.let { file(it).exists() } ?: file("release.jks").exists()
 
     buildTypes {
         debug {
@@ -48,8 +70,7 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
-            applicationIdSuffix = ".dev"
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKey) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
