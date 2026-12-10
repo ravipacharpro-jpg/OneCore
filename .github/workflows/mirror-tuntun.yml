@@ -1,0 +1,49 @@
+name: Mirror Source to TunTun
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-tuntun
+  cancel-in-progress: true
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync source into TunTun main
+        env:
+          MIRROR_TOKEN: ${{ secrets.RELEASE_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_TOKEN}" ]; then
+            echo "RELEASE_PUSH_TOKEN not configured; skipping mirror"
+            exit 0
+          fi
+          DEST="${RUNNER_TEMP}/tuntun"
+          rm -rf "$DEST"
+          git clone --depth 1 "https://x-access-token:${MIRROR_TOKEN}@github.com/ravipacharpro-jpg/TunTun.git" "$DEST"
+          # Keep the release repo's README/assets, skip its CI config, mirror everything else.
+          rsync -a --delete \
+            --exclude '.git/' \
+            --exclude '.github/' \
+            --exclude 'README.md' \
+            --exclude 'assets/' \
+            ./ "$DEST/"
+          cd "$DEST"
+          git config user.name "TunTun Mirror"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Already in sync"
+            exit 0
+          fi
+          git commit -m "sync: source @ ${GITHUB_SHA::7}"
+          git push origin HEAD:main
