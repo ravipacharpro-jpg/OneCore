@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,12 +52,40 @@ data class ChatMessage(
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
+data class QuestionOption(
+    val value: String,
+    val label: String,
+    val description: String = "",
+)
+
+data class QuestionField(
+    val key: String,
+    val title: String,
+    val description: String = "",
+    /** string | multiselect | boolean | number | integer */
+    val type: String = "string",
+    val options: List<QuestionOption> = emptyList(),
+    val allowCustom: Boolean = false,
+    val required: Boolean = false,
+    val defaultValue: String? = null,
+)
+
+/** An OpenCode "question" tool form waiting for the user's answer. */
+data class PendingQuestion(
+    val sessionId: String,
+    val formId: String,
+    val title: String = "Question",
+    val fields: List<QuestionField> = emptyList(),
+)
+
 sealed interface OrchestratorEvent {
     data class SessionStarted(val sessionId: String) : OrchestratorEvent
     data class StepUpdate(val step: AgentStep) : OrchestratorEvent
     data class ContentDelta(val text: String) : OrchestratorEvent
     data class ImageProgress(val percent: Int, val status: String) : OrchestratorEvent
     data class NeedsToken(val provider: String, val reason: String) : OrchestratorEvent
+    data class QuestionAsked(val question: PendingQuestion) : OrchestratorEvent
+    data class QuestionClosed(val formId: String) : OrchestratorEvent
     data class Completed(val finalMessage: ChatMessage) : OrchestratorEvent
 }
 
@@ -155,6 +184,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                 onSession = { emit(OrchestratorEvent.SessionStarted(it)) },
                 onStep = { emit(OrchestratorEvent.StepUpdate(it)) },
                 onDelta = { emit(OrchestratorEvent.ContentDelta(it)) },
+                onQuestion = { emit(OrchestratorEvent.QuestionAsked(it)) },
+                onQuestionClosed = { emit(OrchestratorEvent.QuestionClosed(it)) },
             )
             localRes.fold(
                 onSuccess = { outcome ->
@@ -323,6 +354,50 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         }
     }
 
+    /** Reads an OpenCode form (its "question" tool) into a question the chat can render and answer. */
+    private fun parseQuestionForm(form: JSONObject, fallbackSessionId: String): PendingQuestion? {
+        val formId = form.optString("id").ifBlank { return null }
+        val fieldsArr = form.optJSONArray("fields") ?: return null
+        val fields = mutableListOf<QuestionField>()
+        for (i in 0 until fieldsArr.length()) {
+            val f = fieldsArr.optJSONObject(i) ?: continue
+            val options = mutableListOf<QuestionOption>()
+            f.optJSONArray("options")?.let { opts ->
+                for (j in 0 until opts.length()) {
+                    val o = opts.optJSONObject(j) ?: continue
+                    val value = o.optString("value")
+                    if (value.isBlank()) continue
+                    options.add(
+                        QuestionOption(
+                            value = value,
+                            label = o.optString("label").ifBlank { value },
+                            description = o.optString("description"),
+                        )
+                    )
+                }
+            }
+            fields.add(
+                QuestionField(
+                    key = f.optString("key").ifBlank { "q$i" },
+                    title = f.optString("title").ifBlank { f.optString("header") },
+                    description = f.optString("description"),
+                    type = f.optString("type").ifBlank { "string" },
+                    options = options,
+                    allowCustom = f.optBoolean("custom", false),
+                    required = f.optBoolean("required", false),
+                    defaultValue = if (f.has("default") && !f.isNull("default")) f.opt("default")?.toString() else null,
+                )
+            )
+        }
+        if (fields.isEmpty()) return null
+        return PendingQuestion(
+            sessionId = form.optString("sessionID").ifBlank { fallbackSessionId },
+            formId = formId,
+            title = form.optString("title").ifBlank { "Question" },
+            fields = fields,
+        )
+    }
+
     private fun buildLiveRuntimeContext(
         bridge: BridgeProcessManager,
         manifest: CapabilityManifest,
@@ -407,6 +482,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         onSession: suspend (String) -> Unit,
         onStep: suspend (AgentStep) -> Unit,
         onDelta: suspend (String) -> Unit,
+        onQuestion: suspend (PendingQuestion) -> Unit = {},
+        onQuestionClosed: suspend (String) -> Unit = {},
     ): Result<LocalOpenCodeOutcome> = runCatching {
         fun openSession(): HttpURLConnection = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
@@ -483,6 +560,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
         val sseIdle = AtomicBoolean(false)
         val sseError = AtomicReference<String?>(null)
         val sseText = AtomicReference<String?>(null)
+        val activeForm = AtomicReference<PendingQuestion?>(null)
+        val askedForm = AtomicReference<PendingQuestion?>(null)
+        val closedForm = AtomicReference<String?>(null)
         val activeSseConn = AtomicReference<HttpURLConnection?>(null)
         val activePromptConn = AtomicReference<HttpURLConnection?>(null)
         val wakeChannel = Channel<Unit>(Channel.CONFLATED)
@@ -543,6 +623,22 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                     }
                                     wakeChannel.trySend(Unit)
                                 }
+                                "form.created" -> {
+                                    val formObj = d.optJSONObject("form")
+                                    val question = formObj?.let { parseQuestionForm(it, sessionId) }
+                                    if (question != null) {
+                                        activeForm.set(question)
+                                        askedForm.set(question)
+                                    }
+                                    wakeChannel.trySend(Unit)
+                                }
+                                "form.replied", "form.cancelled" -> {
+                                    val formId = d.optString("formID")
+                                        .ifBlank { d.optJSONObject("form")?.optString("id").orEmpty() }
+                                    activeForm.set(null)
+                                    closedForm.set(formId)
+                                    wakeChannel.trySend(Unit)
+                                }
                                 "session.execution.failed" -> {
                                     val msg = d.optJSONObject("error")?.optString("message").orEmpty()
                                     if (msg.isNotBlank()) sseError.set(msg)
@@ -558,8 +654,15 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                     wakeChannel.trySend(Unit)
                                 }
                                 "session.text.ended" -> {
+                                    // OpenCode can emit several text blocks in one run. Keep them all:
+                                    // replacing here made a newer message wipe out the earlier answer.
                                     val endedTxt = d.optString("text").trim()
-                                    if (endedTxt.isNotBlank()) sseText.set(endedTxt)
+                                    if (endedTxt.isNotBlank()) {
+                                        val prev = sseText.get().orEmpty()
+                                        if (!prev.endsWith(endedTxt)) {
+                                            sseText.set(if (prev.isBlank()) endedTxt else "$prev\n\n$endedTxt")
+                                        }
+                                    }
                                     wakeChannel.trySend(Unit)
                                 }
                                 "session.tool.called", "message.part.updated", "message.updated" -> {
@@ -641,6 +744,9 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         else -> 200L
                     }
                     withTimeoutOrNull(pollDelayMs) { wakeChannel.receive() }
+                    // The SSE job runs on its own dispatcher, so questions are handed to the flow here.
+                    askedForm.getAndSet(null)?.let { onQuestion(it) }
+                    closedForm.getAndSet(null)?.let { onQuestionClosed(it) }
                     val listConn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/$sessionId/message").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 3000
@@ -655,6 +761,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                     if (arr == null) {
                         silentPolls++
                         continue
+                    }
+                    // A question form pauses the run on the user, so it is not a silent stall.
+                    if (activeForm.get() != null) {
+                        silentPolls = 0
                     }
                     var sessionIdle = sseIdle.get()
                     for (i in 0 until arr.length()) {
@@ -786,7 +896,8 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         val t = textBuf.toString().trim()
                         if (t.isNotBlank()) turnTextBlocks.add(t)
                     }
-                    val combinedText = turnTextBlocks.joinToString("\n\n").trim()
+                    // Messages were scanned newest-first; show them in the order the user asked/received them.
+                    val combinedText = turnTextBlocks.asReversed().joinToString("\n\n").trim()
                         .ifBlank { sseText.get().orEmpty().trim() }
                     val anyRunningTool = allToolSteps.any { it.state == TaskStepState.RUNNING }
                     val sseErrStr = sseError.get()
@@ -802,8 +913,10 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                         } else {
                             stablePolls++
                         }
-                        val finishedCleanly = (sessionIdle && !anyRunningTool && (combinedText.isNotBlank() || allToolSteps.isNotEmpty())) ||
-                            (latestCompletedAt > 0L && latestFinish != "tool-calls" && !anyRunningTool && combinedText.isNotBlank() && stablePolls >= 8)
+                        val finishedCleanly = activeForm.get() == null && (
+                            (sessionIdle && !anyRunningTool && (combinedText.isNotBlank() || allToolSteps.isNotEmpty())) ||
+                                (latestCompletedAt > 0L && latestFinish != "tool-calls" && !anyRunningTool && combinedText.isNotBlank() && stablePolls >= 8)
+                            )
                         if (finishedCleanly) {
                             val resolvedText = combinedText.ifBlank { "Task completed." }
                             return@coroutineScope LocalOpenCodeOutcome(
@@ -811,7 +924,7 @@ class OpenCodeAdapter(private val bridge: BridgeProcessManager? = null) : AgentA
                                 toolSteps = allToolSteps,
                             )
                         }
-                    } else if (sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 4)) {
+                    } else if (activeForm.get() == null && sessionIdle && !anyRunningTool && (allToolSteps.isNotEmpty() || silentPolls >= 4)) {
                         val errMsg = sseError.get() ?: lastRetryErr
                         if (!errMsg.isNullOrBlank()) error(errMsg)
                         return@coroutineScope LocalOpenCodeOutcome(
@@ -916,6 +1029,50 @@ class OneCoreOrchestrator(
                 conn.responseCode
             }
         }.start()
+    }
+
+    /** Sends the user's answer for a waiting OpenCode question form back to the engine. */
+    suspend fun answerQuestion(question: PendingQuestion, answers: Map<String, Any?>) = withContext(Dispatchers.IO) {
+        val b = bridge ?: error("OpenCode bridge is not available")
+        val answerObj = JSONObject()
+        answers.forEach { (key, value) ->
+            when (value) {
+                null -> answerObj.put(key, JSONObject.NULL)
+                is Collection<*> -> answerObj.put(key, JSONArray(value.toList()))
+                else -> answerObj.put(key, value)
+            }
+        }
+        val payload = JSONObject().put("answer", answerObj)
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/${question.sessionId}/form/${question.formId}/reply").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 5000
+            readTimeout = 20000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            b.applyAuth(this)
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        if (code !in 200..299) {
+            val detail = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull()
+            error("OpenCode rejected the answer (HTTP $code)${if (!detail.isNullOrBlank()) ": ${detail.take(240)}" else ""}")
+        }
+    }
+
+    /** Dismisses a waiting OpenCode question form (for example when the user taps Skip). */
+    suspend fun cancelQuestion(question: PendingQuestion, message: String = "Skipped by user") = withContext(Dispatchers.IO) {
+        val b = bridge ?: return@withContext
+        val encoded = java.net.URLEncoder.encode(message, "UTF-8")
+        val conn = (URL("${BridgeProcessManager.BASE_URL}/api/opencode/x/session/${question.sessionId}/form/${question.formId}/cancel?message=$encoded").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 4000
+            readTimeout = 12000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json")
+            b.applyAuth(this)
+        }
+        conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+        conn.responseCode
     }
 
     fun dispatch(

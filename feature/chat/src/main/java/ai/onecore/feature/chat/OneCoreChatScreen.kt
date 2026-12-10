@@ -23,6 +23,8 @@ import ai.onecore.core.orchestrator.OneCoreAppUpdater
 import ai.onecore.core.orchestrator.OneCoreOrchestrator
 import ai.onecore.core.orchestrator.OpenCodeIntegration
 import ai.onecore.core.orchestrator.OrchestratorEvent
+import ai.onecore.core.orchestrator.PendingQuestion
+import ai.onecore.core.orchestrator.QuestionOption
 import ai.onecore.core.orchestrator.TaskStepState
 import ai.onecore.core.vault.CapabilityManifest
 import ai.onecore.core.vault.GitHubSignInSheet
@@ -128,6 +130,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
@@ -160,6 +163,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -308,6 +312,9 @@ fun OneCoreChatScreen(
     }
     var agentAccessMode by remember { mutableStateOf(uiPrefs.getString("agent_access_mode", "full") ?: "full") }
     var pendingActionPopup by remember { mutableStateOf<Triple<String, String, String?>?>(null) }
+    var pendingQuestion by remember { mutableStateOf<PendingQuestion?>(null) }
+    var questionSending by remember { mutableStateOf(false) }
+    var questionError by remember { mutableStateOf<String?>(null) }
     var pendingTokenRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
     var pendingAppUpdate by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
@@ -785,6 +792,9 @@ fun OneCoreChatScreen(
         messages.clear()
         liveSteps.clear()
         queuedPrompts.clear()
+        pendingQuestion = null
+        questionSending = false
+        questionError = null
         currentSessionId = resolvedHistoryRepo.newSessionId()
     }
 
@@ -801,6 +811,9 @@ fun OneCoreChatScreen(
         }
         streamingText = ""
         liveSteps.clear()
+        pendingQuestion = null
+        questionSending = false
+        questionError = null
         isRunning = false
     }
 
@@ -866,7 +879,19 @@ fun OneCoreChatScreen(
                             if (idx >= 0) liveSteps[idx] = event.step else liveSteps.add(event.step)
                         }
                         is OrchestratorEvent.ContentDelta -> {
-                            streamingText = event.text
+                            // A run can produce several assistant blocks. The orchestrator normally sends the
+                            // full accumulated text, but if it sends a fresh block, keep the earlier text too —
+                            // otherwise the previous answer vanishes as soon as a new message arrives.
+                            val incoming = event.text.trim()
+                            val current = streamingText.trim()
+                            if (incoming.isNotBlank()) {
+                                streamingText = when {
+                                    current.isBlank() -> incoming
+                                    incoming.startsWith(current) -> incoming
+                                    current.startsWith(incoming) -> current
+                                    else -> "$current\n\n$incoming"
+                                }
+                            }
                         }
                         is OrchestratorEvent.ImageProgress -> {
                             imageGenProgress = event.percent to event.status
@@ -880,7 +905,20 @@ fun OneCoreChatScreen(
                                 scopes = listOf("api"),
                             )
                         }
+                        is OrchestratorEvent.QuestionAsked -> {
+                            pendingQuestion = event.question
+                            questionSending = false
+                            questionError = null
+                        }
+                        is OrchestratorEvent.QuestionClosed -> {
+                            if (event.formId.isBlank() || pendingQuestion?.formId == event.formId) {
+                                pendingQuestion = null
+                            }
+                            questionSending = false
+                        }
                         is OrchestratorEvent.Completed -> {
+                            pendingQuestion = null
+                            questionSending = false
                             liveSteps.clear()
                             streamingText = ""
                             imageGenProgress = null
@@ -1251,6 +1289,32 @@ fun OneCoreChatScreen(
                         },
                         onStop = ::stopCurrentGeneration,
                         onSend = ::sendCurrentMessage,
+                        questionContent = {
+                            PendingQuestionSlot(
+                                question = pendingQuestion,
+                                isSending = questionSending,
+                                errorText = questionError,
+                                onAnswer = { q, answers ->
+                                    questionSending = true
+                                    questionError = null
+                                    scope.launch {
+                                        runCatching { orchestrator.answerQuestion(q, answers) }
+                                            .onFailure { questionError = it.message ?: "Could not send the answer" }
+                                            .onSuccess { if (pendingQuestion?.formId == q.formId) pendingQuestion = null }
+                                        questionSending = false
+                                    }
+                                },
+                                onSkip = { q ->
+                                    questionSending = true
+                                    questionError = null
+                                    scope.launch {
+                                        runCatching { orchestrator.cancelQuestion(q) }
+                                        if (pendingQuestion?.formId == q.formId) pendingQuestion = null
+                                        questionSending = false
+                                    }
+                                },
+                            )
+                        },
                     )
             },
         ) { padding ->
@@ -2082,6 +2146,7 @@ private fun OneCoreComposer(
     onCancelEdit: () -> Unit,
     onStop: () -> Unit,
     onSend: () -> Unit,
+    questionContent: (@Composable () -> Unit)? = null,
 ) {
     Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)) {
         Column(
@@ -2091,6 +2156,7 @@ private fun OneCoreComposer(
                 .imePadding(),
         ) {
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            questionContent?.invoke()
             if (isEditing) {
                 Row(
                     modifier = Modifier
@@ -3531,6 +3597,233 @@ private fun GeneratedFileActionCard(filePath: String) {
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingQuestionSlot(
+    question: PendingQuestion?,
+    isSending: Boolean,
+    errorText: String?,
+    onAnswer: (PendingQuestion, Map<String, Any?>) -> Unit,
+    onSkip: (PendingQuestion) -> Unit,
+) {
+    if (question == null) return
+    QuestionAnswerCard(
+        question = question,
+        isSending = isSending,
+        errorText = errorText,
+        onSubmit = { answers -> onAnswer(question, answers) },
+        onSkip = { onSkip(question) },
+    )
+}
+
+@Composable
+private fun QuestionAnswerCard(
+    question: PendingQuestion,
+    isSending: Boolean,
+    errorText: String?,
+    onSubmit: (Map<String, Any?>) -> Unit,
+    onSkip: () -> Unit,
+) {
+    val selections = remember(question.formId) { mutableStateMapOf<String, Any?>() }
+    val customTexts = remember(question.formId) { mutableStateMapOf<String, String>() }
+
+    fun multiValues(key: String): List<String> =
+        (selections[key] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+
+    fun toggleMulti(key: String, value: String) {
+        val next = multiValues(key).toMutableList()
+        if (next.contains(value)) next.remove(value) else next.add(value)
+        selections[key] = next
+    }
+
+    val missingRequired = question.fields.any { field ->
+        if (!field.required) {
+            false
+        } else {
+            val custom = customTexts[field.key]?.trim().orEmpty()
+            when (field.type) {
+                "multiselect" -> multiValues(field.key).isEmpty() && custom.isEmpty()
+                "boolean" -> selections[field.key] == null
+                else -> custom.isEmpty() && (selections[field.key] as? String).isNullOrBlank()
+            }
+        }
+    }
+
+    fun submit() {
+        val out = LinkedHashMap<String, Any?>()
+        question.fields.forEach { field ->
+            val custom = customTexts[field.key]?.trim().orEmpty()
+            when (field.type) {
+                "multiselect" -> {
+                    val values = multiValues(field.key).toMutableList()
+                    if (custom.isNotEmpty() && !values.contains(custom)) values.add(custom)
+                    out[field.key] = values
+                }
+                "boolean" -> out[field.key] = selections[field.key] as? Boolean ?: false
+                "integer" -> {
+                    val raw = if (custom.isNotEmpty()) custom else (selections[field.key] as? String).orEmpty()
+                    out[field.key] = raw.toIntOrNull() ?: raw.toDoubleOrNull() ?: raw
+                }
+                "number" -> {
+                    val raw = if (custom.isNotEmpty()) custom else (selections[field.key] as? String).orEmpty()
+                    out[field.key] = raw.toDoubleOrNull() ?: raw
+                }
+                else -> out[field.key] = if (custom.isNotEmpty()) custom else (selections[field.key] as? String).orEmpty()
+            }
+        }
+        onSubmit(out)
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = OneCoreTokens.Radii.Card,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Question from OpenCode",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            question.fields.forEach { field ->
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (field.title.isNotBlank()) {
+                        Text(
+                            text = field.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (field.description.isNotBlank()) {
+                        Text(
+                            text = field.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    when {
+                        field.type == "boolean" -> {
+                            QuestionChoiceRow("Yes", "", selections[field.key] == true) {
+                                selections[field.key] = true
+                            }
+                            QuestionChoiceRow("No", "", selections[field.key] == false) {
+                                selections[field.key] = false
+                            }
+                        }
+                        field.options.isNotEmpty() -> {
+                            field.options.forEach { option: QuestionOption ->
+                                val selected = if (field.type == "multiselect") {
+                                    multiValues(field.key).contains(option.value)
+                                } else {
+                                    selections[field.key] == option.value
+                                }
+                                QuestionChoiceRow(option.label, option.description, selected) {
+                                    if (field.type == "multiselect") {
+                                        toggleMulti(field.key, option.value)
+                                    } else {
+                                        selections[field.key] = option.value
+                                    }
+                                }
+                            }
+                            if (field.allowCustom) {
+                                OutlinedTextField(
+                                    value = customTexts[field.key].orEmpty(),
+                                    onValueChange = { customTexts[field.key] = it },
+                                    placeholder = { Text("Or type your own answer") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        else -> {
+                            OutlinedTextField(
+                                value = customTexts[field.key].orEmpty(),
+                                onValueChange = { customTexts[field.key] = it },
+                                placeholder = {
+                                    Text(if (field.type == "number" || field.type == "integer") "Type a number" else "Type your answer")
+                                },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                }
+            }
+            if (!errorText.isNullOrBlank()) {
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onSkip, enabled = !isSending) { Text("Skip") }
+                Spacer(Modifier.size(8.dp))
+                Button(onClick = { submit() }, enabled = !isSending && !missingRequired) {
+                    if (isSending) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("Submit")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionChoiceRow(
+    label: String,
+    description: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = OneCoreTokens.Radii.Card,
+        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = if (selected) "\u2713" else "\u25cb",
+                style = MaterialTheme.typography.titleMedium,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Column {
+                Text(text = label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                if (description.isNotBlank()) {
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
