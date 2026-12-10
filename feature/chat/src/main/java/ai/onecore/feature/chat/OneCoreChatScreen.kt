@@ -1254,18 +1254,43 @@ fun OneCoreChatScreen(
                     val openCodeState = moduleInfos.firstOrNull { it.module == ManagedModuleId.OPENCODE }?.state
                         ?: ModuleInstallState.NotInstalled
                     val coreReady = openCodeState is ModuleInstallState.Installed
-                    var cloudAcctTick by remember { mutableStateOf(0) }
-                    val isBridgeAgentSignedIn = remember(activeAgent, cloudAcctTick) {
-                        activeAgent.supportsLocalBridgeOAuth() &&
-                            CloudAgentAccountStore.listAccounts(context, activeAgent.name.lowercase()).isNotEmpty()
+                    var bridgeAuthStatus by remember(activeAgent) { mutableStateOf(BridgeAuthStatus()) }
+                    var signInBusy by remember(activeAgent) { mutableStateOf(false) }
+                    var signInStatusText by remember(activeAgent) { mutableStateOf("") }
+                    var resumeTick by remember { mutableStateOf(0) }
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                                resumeTick++
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    LaunchedEffect(activeAgent, resumeTick) {
+                        if (activeAgent.supportsLocalBridgeOAuth()) {
+                            bridgeAuthStatus = fetchBridgeAuthStatus(context, activeAgent)
+                        }
                     }
                     EmptyWorkspaceState(
                         activeAgent = activeAgent,
                         activeAgentName = activeCustomAgent?.displayName ?: activeAgent.displayName,
-                        isCloudSignedIn = isBridgeAgentSignedIn,
+                        bridgeAuthStatus = bridgeAuthStatus,
+                        signInBusy = signInBusy,
+                        signInStatusText = signInStatusText,
                         onDirectSignIn = {
-                            launchDirectBrowserSignIn(context, activeAgent)
-                            cloudAcctTick++
+                            if (!signInBusy) {
+                                signInBusy = true
+                                signInStatusText = "Starting ${activeAgent.displayName}..."
+                                scope.launch {
+                                    launchDirectBrowserSignIn(context, activeAgent) { msg ->
+                                        signInStatusText = msg
+                                    }
+                                    signInBusy = false
+                                    bridgeAuthStatus = fetchBridgeAuthStatus(context, activeAgent)
+                                }
+                            }
                         },
                         showSetupBanner = !coreReady,
                         linuxState = linuxState,
@@ -1902,49 +1927,58 @@ private fun OneCoreTopBar(
                 IconButton(onClick = onOpenMenu) {
                     Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
-                Surface(
-                    onClick = onOpenModels,
-                    shape = OneCoreTokens.Radii.Pill,
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                if (activeAgent.supportsLocalBridgeOAuth() && activeCustomAgent == null) {
+                    Text(
+                        text = activeAgent.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                    )
+                } else {
+                    Surface(
+                        onClick = onOpenModels,
+                        shape = OneCoreTokens.Radii.Pill,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (activeCustomAgent != null) {
-                                    selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
-                                        ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
-                                } else {
-                                    selectedModel?.takeIf { !it.providerId.startsWith("custom:") }?.displayName ?: "Big Pickle (Default)"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (activeCustomAgent != null) {
-                                    "${activeCustomAgent.displayName} · Isolated"
-                                } else {
-                                    "${activeAgent.displayName} · $reasoningLevel"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (activeCustomAgent != null) {
+                                        selectedModel?.takeIf { it.providerId == "custom:${activeCustomAgent.id}" }?.displayName
+                                            ?: activeCustomAgent.defaultModel.ifBlank { activeCustomAgent.displayName }
+                                    } else {
+                                        selectedModel?.takeIf { !it.providerId.startsWith("custom:") }?.displayName ?: "Big Pickle (Default)"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = if (activeCustomAgent != null) {
+                                        "${activeCustomAgent.displayName} · Isolated"
+                                    } else {
+                                        "${activeAgent.displayName} · $reasoningLevel"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Icon(
+                                Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Switch model",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        Icon(
-                            Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Switch model",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp),
-                        )
                     }
                 }
                 if (!isOnline) {
@@ -1981,7 +2015,7 @@ private fun OneCoreTopBar(
                             )
                         }
                     }
-                } else {
+                } else if (!activeAgent.supportsLocalBridgeOAuth()) {
                     Surface(
                         onClick = onToggleAgentMode,
                         shape = OneCoreTokens.Radii.Pill,
@@ -1997,8 +2031,10 @@ private fun OneCoreTopBar(
                         )
                     }
                 }
-                IconButton(onClick = onNewChat) {
-                    Icon(Icons.Rounded.Add, contentDescription = "New Chat")
+                if (!activeAgent.supportsLocalBridgeOAuth() || activeCustomAgent != null) {
+                    IconButton(onClick = onNewChat) {
+                        Icon(Icons.Rounded.Add, contentDescription = "New Chat")
+                    }
                 }
             }
             HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
@@ -2621,7 +2657,9 @@ private fun ManusTaskTimelineCard(steps: List<AgentStep>, initiallyExpanded: Boo
 private fun EmptyWorkspaceState(
     activeAgent: AgentKind = AgentKind.OPENCODE,
     activeAgentName: String = AgentKind.OPENCODE.displayName,
-    isCloudSignedIn: Boolean = false,
+    bridgeAuthStatus: BridgeAuthStatus = BridgeAuthStatus(),
+    signInBusy: Boolean = false,
+    signInStatusText: String = "",
     onDirectSignIn: () -> Unit = {},
     showSetupBanner: Boolean,
     linuxState: ModuleInstallState,
@@ -2639,6 +2677,58 @@ private fun EmptyWorkspaceState(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.Start,
     ) {
+        if (activeAgent.supportsLocalBridgeOAuth()) {
+            Surface(
+                shape = OneCoreTokens.Radii.Card,
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = if (bridgeAuthStatus.signedIn) {
+                            "$activeAgentName Signed In"
+                        } else {
+                            "Sign in to $activeAgentName"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = when {
+                            signInStatusText.isNotBlank() -> signInStatusText
+                            bridgeAuthStatus.signedIn && bridgeAuthStatus.accountEmail.isNotBlank() ->
+                                "Signed in as ${bridgeAuthStatus.accountEmail}. Type a message below to start."
+                            bridgeAuthStatus.signedIn ->
+                                "Signed in and ready. Type a message below to start."
+                            else ->
+                                "Tap Sign in to open Chrome, select your Gmail account in 1 tap, and return to TunTun."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    androidx.compose.material3.Button(
+                        onClick = onDirectSignIn,
+                        enabled = !signInBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = when {
+                                signInBusy -> "Connecting..."
+                                bridgeAuthStatus.signedIn -> "Switch Account"
+                                else -> "Sign in"
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            return@Column
+        }
+
         Surface(
             shape = OneCoreTokens.Radii.Pill,
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
@@ -2665,55 +2755,6 @@ private fun EmptyWorkspaceState(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(modifier = Modifier.height(22.dp))
-
-        if (activeAgent.supportsLocalBridgeOAuth()) {
-            Surface(
-                shape = OneCoreTokens.Radii.Card,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = if (isCloudSignedIn) {
-                            "$activeAgentName Connected"
-                        } else {
-                            "Sign in to $activeAgentName"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = if (isCloudSignedIn) {
-                            "Ready in TunTun native chat with phone files, ADB & GitHub. Or switch account in browser."
-                        } else {
-                            "Tap Sign in to open Chrome, pick your account in 1 tap, and return directly to TunTun."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!isCloudSignedIn) {
-                        androidx.compose.material3.Button(
-                            onClick = onDirectSignIn,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Sign in", maxLines = 1)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = onDirectSignIn,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("Switch Account", maxLines = 1)
-                        }
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-        }
 
         Row(
             modifier = Modifier
